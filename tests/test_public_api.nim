@@ -3,7 +3,7 @@
 {.used.}
 
 import libp2p_mix
-import libp2p/crypto/[crypto, curve25519]
+import libp2p/crypto/crypto
 
 proc buildKeyRing(rng: Rng): MixKeyRing {.used.} =
   ## Compiles only if the facade, without chronos, is enough to build a key ring
@@ -11,7 +11,7 @@ proc buildKeyRing(rng: Rng): MixKeyRing {.used.} =
   let ring =
     MixKeyRing.new(KeyRotationConfig.init().get(), rng, replayTableCapacity = 16)
   ring.setKeyHandler(
-    proc(publicKey: Curve25519Key) {.gcsafe, raises: [].} =
+    proc(publicKey: MixPublicKey) {.gcsafe, raises: [].} =
       discard
   )
   ring

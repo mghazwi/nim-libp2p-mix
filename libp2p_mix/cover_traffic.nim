@@ -13,7 +13,7 @@ import std/[deques, sequtils, tables]
 import chronicles, chronos, results, metrics
 import libp2p/[multiaddress, peerid]
 import libp2p/utils/heartbeat
-import ./delay, ./mix_metrics, ./sphinx
+import ./delay, ./mix_metrics, ./outfox
 export delay
 
 logScope:

@@ -11,7 +11,7 @@ import chronos
 from ./libp2p_mix/serialization import
   SURB, SURBIdentifier, deserializeSurb, serializeSurb
 from ./libp2p_mix/cover_traffic import CoverConf
-from ./libp2p_mix/sphinx import wipe, ReplyCredential, RawSurbReply, identifier
+from ./libp2p_mix/outfox import wipe, ReplyCredential, RawSurbReply, identifier
 
 export toConnection
 export MixProtocolID

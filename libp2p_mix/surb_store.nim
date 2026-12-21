@@ -25,7 +25,7 @@ import std/[sets, tables]
 import chronicles, chronos, metrics
 import libp2p/utils/[heartbeat, opt]
 import results
-import ./[mix_metrics, serialization, sphinx]
+import ./[mix_metrics, serialization, outfox]
 
 export results
 

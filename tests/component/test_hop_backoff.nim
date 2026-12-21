@@ -9,7 +9,7 @@ import libp2p/[switch, peerstore, multiaddress]
 import libp2p_mix
 import
   libp2p_mix/
-    [mix_protocol, mix_node, curve25519, delay, multiaddr, serialization, sphinx]
+    [mix_protocol, mix_node, mix_keys, delay, multiaddr, serialization, outfox]
 import ../tools/[lifecycle, unittest, crypto]
 import ../utils
 
@@ -209,7 +209,7 @@ suite "Hop backoff":
       await stopDestNode(plain)
     let peerId = plain.peerInfo.peerId
     let address = plain.peerInfo.addrs[0]
-    let (_, mixPubKey) = generateKeyPair().expect("mix key pair")
+    let (_, mixPubKey) = generateMixKeyPair(rng()).expect("mix key pair")
     nodes[0].nodePool.add(
       MixPubInfo.init(peerId, address, mixPubKey, plain.peerInfo.publicKey.skkey)
     )

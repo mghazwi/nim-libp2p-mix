@@ -15,14 +15,13 @@ import libp2p/multiaddress
 import libp2p/peeraddrpolicy
 import libp2p/wire
 import libp2p/crypto/crypto
-import libp2p/crypto/curve25519
 import ./[mix_keys, mix_node]
 import ./multiaddr as mix_multiaddr
 
 export mix_node.MixPubInfo
 
 type MixPubKeyBook* = ref object of PeerBook[MixPublicKey]
-  ## Tracks Curve25519 mix public keys per peer. Defined here so the mix
+  ## Tracks mix public keys (KEM keys) per peer. Defined here so the mix
   ## package owns its peer-store extension and libp2p core stays free of
   ## mix-specific types.
 

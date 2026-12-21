@@ -4,7 +4,7 @@
 {.used.}
 
 import chronos
-import libp2p_mix/[curve25519, delay, serialization, sphinx, surb_store, tag_manager]
+import libp2p_mix/[delay, mix_keys, serialization, outfox, surb_store, tag_manager]
 import ./tools/[crypto, unittest]
 
 proc makeId(seed: int): SURBIdentifier =
@@ -122,22 +122,24 @@ suite "SURB Store":
   test "wiping credentials makes their reply keys unrecoverable":
     let
       id = makeId(1)
-      (privateKey, publicKey) = generateKeyPair().expect("key pair")
+      (privateKey, publicKey) = generateMixKeyPair(rng()).expect("key pair")
       hop = Hop.init(newSeq[byte](AddrSize))
     var created =
       createSURB([publicKey], [NoDelay], [hop], id, rng()).expectMove("SURB")
     var message = newSeq[byte](MessageSize)
     message[0] = 42
     var tags = TagManager.new(autoStart = false)
-    let packet = processSphinxPacket(useSURB(created.surb, message), privateKey, tags)
+    let packet = processOutfoxPacket(
+      useSURB(created.surb, message), privateKey, publicKey, tags
+    )
       .expect("process reply")
     require packet.status == Reply
     let reply = RawSurbReply(identifier: id, encryptedPayload: packet.delta_prime)
     var creds = ConnCreds(credential: move(created.credential))
 
-    require recoverSphinxReply(creds.credential, reply).get() == message
+    require recoverOutfoxReply(creds.credential, reply).get() == message
     creds.wipe()
-    check recoverSphinxReply(creds.credential, reply).isErr
+    check recoverOutfoxReply(creds.credential, reply).isErr
 
   test "a group expires by the soonest deadline it is given":
     let igroup = store.newGroup(base)

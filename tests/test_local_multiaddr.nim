@@ -7,22 +7,22 @@ import chronos, results, sequtils
 import libp2p/[multiaddress, peerid, switch]
 import
   libp2p_mix/[
-    mix_protocol, mix_node, sphinx, serialization, multiaddr, tag_manager, curve25519,
+    mix_protocol, mix_node, outfox, serialization, multiaddr, tag_manager,
     delay_strategy,
   ]
 import ./tools/[unittest, crypto, lifecycle]
 import ./utils
 
-proc privKeyFor(infos: seq[MixNodeInfo], peerId: PeerId): FieldElement =
+proc infoFor(infos: seq[MixNodeInfo], peerId: PeerId): MixNodeInfo =
   for info in infos:
     if info.peerId == peerId:
-      return info.mixPrivKey
+      return info
   raiseAssert "no MixNodeInfo for peerId"
 
 proc setupNodesWithInfos(
     count: int
 ): Future[tuple[nodes: seq[MixProtocol], infos: seq[MixNodeInfo]]] {.async.} =
-  ## Like setupMixNodes, but also returns MixNodeInfo so tests can peel Sphinx hops.
+  ## Like setupMixNodes, but also returns MixNodeInfo so tests can peel Outfox hops.
   let infos = MixNodeInfo.generateRandomMany(count, rng())
   var nodes: seq[MixProtocol] = @[]
   for info in infos:
@@ -52,19 +52,21 @@ proc selfMultiAddrFromPath(
   defer:
     clearTags(tm)
 
-  var packet = SphinxPacket.deserialize(packetBytes).expect("deserialize sphinx packet")
+  var packet = OutfoxPacket.fromWire(packetBytes).expect("deserialize outfox packet")
   var currentPeerId = firstHopPeerId
 
   for hopIdx in 0 ..< PathLength - 1:
-    let processed = processSphinxPacket(packet, privKeyFor(infos, currentPeerId), tm)
-      .expect("process intermediate hop")
+    let hopInfo = infoFor(infos, currentPeerId)
+    let processed = processOutfoxPacket(
+      packet, hopInfo.mixPrivKey, hopInfo.mixPubKey, tm
+    ).expect("process intermediate hop")
     doAssert processed.status == Intermediate, "expected Intermediate hop"
     let (nextPeerId, nextMa) =
       bytesToMultiAddr(processed.nextHop.get()).expect("decode next hop")
     if hopIdx == PathLength - 2:
       return nextMa
     currentPeerId = nextPeerId
-    packet = SphinxPacket.deserialize(processed.serializedSphinxPacket).expect(
+    packet = OutfoxPacket.deserialize(processed.serializedPacket).expect(
         "deserialize forwarded packet"
       )
 
@@ -101,7 +103,8 @@ suite "setLocalMultiAddr":
 
     let firstHopPeerId =
       bytesToMultiAddr(surb.hop.get()).expect("decode SURB first hop")[0]
-    let packetBytes = useSURB(surb, newSeq[byte](MessageSize)).serialize()
+    let packetBytes =
+      toWire(useSURB(surb, newSeq[byte](MessageSize)).serialize(), rng()).expect("wire")
     let selfMa = selfMultiAddrFromPath(packetBytes, firstHopPeerId, infos)
 
     check selfMa == updated

@@ -5,7 +5,7 @@ import chronicles, chronos, sequtils, results, sets
 import std/[strformat, tables], metrics
 import
   ./[
-    curve25519, mix_keys, delay, padding, mix_message, mix_node, sphinx, serialization,
+    mix_keys, delay, padding, mix_message, mix_node, outfox, serialization,
     tag_manager, mix_metrics, exit_layer, multiaddr, exit_connection, spam_protection,
     delay_strategy, pool, cover_traffic, surb_store, key_rotation,
   ]
@@ -13,6 +13,7 @@ import libp2p/protocols/protocol
 import libp2p/stream/[connection, lpstream]
 import libp2p/[switch, multicodec, peeraddrpolicy, peerinfo, varint]
 import libp2p/crypto/crypto
+import ./pq/kem
 import nimcrypto/utils # burnMem
 import libp2p/utils/heartbeat
 
@@ -494,10 +495,10 @@ type PacketKey = object
   of true:
     match: KeyMatch
   of false:
-    sharedSecret: FieldElement
+    sharedSecret: KemSharedSecret
 
 proc checkPacketKey(
-    mixProto: MixProtocol, sphinxPacket: SphinxPacket
+    mixProto: MixProtocol, sphinxPacket: OutfoxPacket
 ): Opt[PacketKey] {.raises: [].} =
   ## None when the packet is discarded; the reason is counted here.
   let ring = mixProto.keyRing.valueOr:
@@ -542,14 +543,15 @@ proc wipe(key: var PacketKey) {.raises: [].} =
     burnMem(key.sharedSecret)
 
 proc processWithKey(
-    mixProto: MixProtocol, sphinxPacket: SphinxPacket, key: var PacketKey
-): Result[ProcessedSphinxPacket, string] {.raises: [].} =
+    mixProto: MixProtocol, sphinxPacket: OutfoxPacket, key: var PacketKey
+): Result[ProcessedOutfoxPacket, string] {.raises: [].} =
   if key.rotating:
-    processSphinxPacket(sphinxPacket, key.match)
+    processOutfoxPacket(sphinxPacket, key.match)
   else:
-    processSphinxPacket(
+    processOutfoxPacket(
       sphinxPacket,
       mixProto.mixNodeInfo.mixPrivKey,
+      mixProto.mixNodeInfo.mixPubKey,
       mixProto.tagManager,
       Opt.some(key.sharedSecret),
     )
@@ -605,7 +607,7 @@ proc decodeReplyPayload(recovered: seq[byte]): Result[seq[byte], string] =
 proc recoverReply*(
     credential: ReplyCredential, reply: RawSurbReply
 ): Result[seq[byte], ReplyRecoveryError] =
-  let recovered = recoverSphinxReply(credential, reply).valueOr:
+  let recovered = recoverOutfoxReply(credential, reply).valueOr:
     return err(
       ReplyRecoveryError(
         kind: ReplyRecoveryErrorKind.SphinxRecoveryFailed, message: error
@@ -647,7 +649,7 @@ method handleMixMessages*(
     return
 
   # Step 2: Deserialize and check replay
-  let sphinxPacket = SphinxPacket.deserialize(sphinxBytes).valueOr:
+  let sphinxPacket = OutfoxPacket.fromWire(sphinxBytes).valueOr:
     error "Sphinx deserialization failed", err = error
     mix_messages_error.inc(labelValues = ["Intermediate/Exit", "INVALID_SPHINX"])
     return
@@ -823,6 +825,14 @@ method handleMixMessages*(
     # being held. When using SpamProtectionDelayStrategy (or similar) with
     # exponential delays, a lower sampling floor can be applied so this overlap
     # does not collapse short samples into a fixed processing-time spike.
+    # The inner packet is one layer shorter than the one received (Outfox has no
+    # filler). With -d:mixOutfoxPadWire it is padded back to the fixed wire size.
+    let outgoingWire = toWire(move(processedSP.serializedPacket), mixProto.rng).valueOr:
+      error "Failed to encode packet for next hop", err = error
+      mix_messages_error.inc(labelValues = ["Intermediate", "INVALID_SPHINX"])
+      mixProto.refundUnwritten(claimEpoch)
+      return
+
     let proofGenStartTime = Moment.now()
     let delayFut = sleepAsync(actualDelay.toDuration)
 
@@ -833,9 +843,7 @@ method handleMixMessages*(
       proc(): Future[Result[tuple[packet: seq[byte], proofToken: seq[byte]], string]] {.
           async: (raises: [CancelledError])
       .} =
-        let res = await mixProto.generateAndAppendProof(
-          processedSP.serializedSphinxPacket, "Intermediate"
-        )
+        let res = await mixProto.generateAndAppendProof(outgoingWire, "Intermediate")
         proofGenTimeMs = (Moment.now() - proofGenStartTime).milliseconds
         return res
     )()
@@ -954,7 +962,7 @@ proc handleMixNodeConnection(
       metadataBytes = await conn.readLp(MetadataSize)
 
     # Calculate maximum wire packet size including spam protection proof
-    let maxWireSize = PacketSize + mixProto.spamProtection.proofSize()
+    let maxWireSize = WirePacketSize + mixProto.spamProtection.proofSize()
     let receivedBytes = await conn.readLp(maxWireSize)
     mixProto.spawnMixMessage(conn.peerId, receivedBytes, metadataBytes)
 
@@ -976,6 +984,9 @@ proc getMaxMessageSizeForCodec*(
   ## Computes the maximum payload size (in bytes) available for a message when encoded  
   ## with the given `codec`, optionally including space for the chosen number of surbs.  
   ## Returns an error if the codec + surb overhead exceeds the data capacity.  
+  ## An Outfox SURB holds a whole header, so few fit (`MaxSurbsPerMessage`).
+  if int(numberOfSurbs) > MaxSurbsPerMessage:
+    return err(surbCapacityError(int(numberOfSurbs)))
   payloadCapacity(codec, SurbLenSize + int(numberOfSurbs) * SurbSize)
 
 proc drawUsable(
@@ -1172,7 +1183,7 @@ proc sendPacket(
     mixProto: MixProtocol,
     peerId: PeerId,
     multiAddress: MultiAddress,
-    sphinxPacket: SphinxPacket,
+    sphinxPacket: OutfoxPacket,
     logConfig: SendPacketLogConfig,
     claimEpoch: uint64,
 ): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
@@ -1184,7 +1195,9 @@ proc sendPacket(
   ## if nothing was written.
 
   let label = $logConfig.logType
-  let serialized = sphinxPacket.serialize()
+  let serialized = toWire(sphinxPacket.serialize(), mixProto.rng).valueOr:
+    mixProto.refundUnwritten(claimEpoch)
+    return err("Failed to encode packet: " & error)
 
   # §8.5.2 step 3.f: hold before first-hop transmit (entry and SURB replies).
   # Overlap proof generation with the hold, same as the intermediate path, so
@@ -1357,6 +1370,9 @@ proc sendLocal(
       SurbLenSize + int(numSurbs) * SurbSize
     else:
       0
+  if useLegacySurbEnvelope and int(numSurbs) > MaxSurbsPerMessage:
+    mix_messages_error.inc(labelValues = ["Entry", "INVALID_SIZE"])
+    return err(surbCapacityError(int(numSurbs)))
   let capacity = payloadCapacity(codec, envelopeSize).valueOr:
     mix_messages_error.inc(labelValues = ["Entry", "INVALID_SIZE"])
     return err(error)
@@ -1472,7 +1488,7 @@ proc sendLocal(
     return err(fmt"Error building message: {error[0]}")
 
   # Wrap in Sphinx packet
-  let sphinxPacket = wrapInSphinxPacket(
+  let sphinxPacket = wrapInOutfoxPacket(
     message, publicKeys, delays, hop, destHop, mixProto.rng
   ).valueOr:
     mix_messages_error.inc(labelValues = ["Entry", "NON_RECOVERABLE"])
@@ -1716,12 +1732,12 @@ proc buildCoverPacket*(
   let message = buildMessage(move(randomPayload), CoverTrafficCodec).valueOr:
     return err("Error building cover message: " & error[0])
 
-  let sphinxPacket = wrapInSphinxPacket(
+  let sphinxPacket = wrapInOutfoxPacket(
     message, publicKeys, delays, hops, Hop(), mixProto.rng
   ).valueOr:
     return err("Failed to wrap cover sphinx packet: " & error)
 
-  let serialized = sphinxPacket.serialize()
+  let serialized = ?toWire(sphinxPacket.serialize(), mixProto.rng)
   let (packetToSend, proofToken) =
     if mixProto.spamProtection.isSome() and
         not mixProto.spamProtection.get().precomputeCoverProofs():

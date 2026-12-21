@@ -2,32 +2,32 @@
 # Copyright (c) Status Research & Development GmbH
 
 ## The mix key types that the rest of the protocol (key ring, node pool, node
-## info, path building) is written against. A packet format that uses another
-## key type (for example a KEM key from `pq/kem`) redefines them here; nothing
-## outside the packet format should name a concrete key type.
+## info, path building) is written against.
+##
+## On this branch (Outfox packet format) a mix key is a KEM key pair of the
+## scheme chosen with `-d:mixKem=` (see `pq/kem`): the sender encapsulates to a
+## hop's public key, and the hop decapsulates with its private key.
 
 {.push raises: [].}
 
 import results
-import libp2p/crypto/[crypto, curve25519]
-import ./curve25519
+import libp2p/crypto/crypto
+import ./pq/kem
 
 export results
 
 type
-  MixPublicKey* = FieldElement ## A mix node's public key, as published.
-  MixPrivateKey* = FieldElement ## The matching private key.
+  MixPublicKey* = KemPublicKey ## A mix node's public key, as published.
+  MixPrivateKey* = KemPrivateKey
+    ## The matching private key, in expanded (decapsulation-ready) form.
 
 const
   MixPublicKeySize* = sizeof(MixPublicKey)
   MixPrivateKeySize* = sizeof(MixPrivateKey)
-  MixKeySchemeName* = "x25519-nike"
+  MixKeySchemeName* = KemName
 
 proc generateMixKeyPair*(
     rng: Rng
 ): Result[tuple[privateKey: MixPrivateKey, publicKey: MixPublicKey], string] =
   ## Generate a mix key pair from `rng`.
-  if rng.isNil:
-    return err("rng must not be nil")
-  let privateKey = Curve25519Key.random(rng)
-  ok((privateKey, public(privateKey)))
+  kemKeygen(rng)
