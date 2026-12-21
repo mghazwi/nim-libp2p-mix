@@ -21,11 +21,11 @@ import ../libp2p_mix/[key_rotation, mix_keys, mix_record]
 import ../libp2p_mix/pq/[hybrid_sig, mldsa, sig]
 import chronos/timer
 
-template medianMicros(iters: int, body: untyped): float =
+template medianMicros(iters: int, code: untyped): float =
   var samples = newSeq[float](iters)
   for i in 0 ..< iters:
     let start = getMonoTime()
-    body
+    code
     samples[i] = float((getMonoTime() - start).inNanoseconds) / 1000.0
   samples.sort()
   samples[iters div 2]
@@ -43,15 +43,15 @@ template benchMlDsa(
     var seed: array[MlDsaSeedSize, byte]
     var rnd: array[MlDsaRndSize, byte]
     let keygenUs = medianMicros(iters):
-      rng.generate(seed)
+      benchRng.generate(seed)
       doAssert keypairP(pk, sk, seed)
     # Signing time depends on how many attempts the rejection loop takes, so
     # each iteration signs with fresh randomness.
     let signUs = medianMicros(iters):
-      rng.generate(rnd)
-      doAssert signP(signature, body, ctx, rnd, sk)
+      benchRng.generate(rnd)
+      doAssert signP(signature, msgBody, ctx, rnd, sk)
     let verifyUs = medianMicros(iters):
-      doAssert verifyP(signature, body, ctx, pk)
+      doAssert verifyP(signature, msgBody, ctx, pk)
     %*{
       "public_key_bytes": pkSize,
       "private_key_bytes": skSize,
@@ -63,17 +63,17 @@ template benchMlDsa(
 
 proc main() =
   let iters = parseInt(getEnv("BENCH_ITERS", "400"))
-  let rng = newRng()
+  let benchRng = newRng()
   let ctx = @[byte 1, 2, 3]
 
   # A realistic message: the signed part of a record.
-  let signer = MixRecordSigner.generate(SkPrivateKey.random(rng), rng).expect("signer")
+  let signer = MixRecordSigner.generate(SkPrivateKey.random(benchRng), benchRng).expect("signer")
   let hopAddr = MultiAddress.init("/ip4/203.0.113.7/tcp/4242").tryGet()
-  let mixKey = generateMixKeyPair(rng).expect("keygen").publicKey
+  let mixKey = generateMixKeyPair(benchRng).expect("keygen").publicKey
   let lifetime = uint64(KeyRotationConfig.init().expect("config").recordLifetime.seconds)
   let signed = signer.signRecord(mixKey, [hopAddr], lifetime).expect("sign")
   let encoded = signed.encode().expect("encode")
-  let body = encoded[0 ..< encoded.len - HybridSignatureSize]
+  let msgBody = encoded[0 ..< encoded.len - HybridSignatureSize]
 
   let mldsa65 = benchMlDsa(
     mlDsa65Keypair, mlDsa65Sign, mlDsa65Verify, MlDsa65PublicKeySize,
@@ -85,22 +85,22 @@ proc main() =
   )
 
   # secp256k1 alone, as libp2p uses it (SHA-256 then ECDSA).
-  let skKey = SkPrivateKey.random(rng)
+  let skKey = SkPrivateKey.random(benchRng)
   let skPub = skKey.getPublicKey()
-  var skSig = skKey.sign(body)
+  var skSig = skKey.sign(msgBody)
   let secpSignUs = medianMicros(iters):
-    skSig = skKey.sign(body)
+    skSig = skKey.sign(msgBody)
   let secpVerifyUs = medianMicros(iters):
-    doAssert skSig.verify(body, skPub)
+    doAssert skSig.verify(msgBody, skPub)
 
   # Hybrid signature and the whole record, for this build's scheme.
   var hybridKey = signer.privateKey
   let label = @[byte 1]
-  var hybridSig = hybridSign(hybridKey, signer.publicKey, label, body, rng).expect("sign")
+  var hybridSig = hybridSign(hybridKey, signer.publicKey, label, msgBody, benchRng).expect("sign")
   let hybridSignUs = medianMicros(iters):
-    hybridSig = hybridSign(hybridKey, signer.publicKey, label, body, rng).expect("sign")
+    hybridSig = hybridSign(hybridKey, signer.publicKey, label, msgBody, benchRng).expect("sign")
   let hybridVerifyUs = medianMicros(iters):
-    doAssert hybridVerify(signer.publicKey, label, body, hybridSig).isOk
+    doAssert hybridVerify(signer.publicKey, label, msgBody, hybridSig).isOk
   hybridKey.clear()
 
   var record = signed
@@ -116,7 +116,7 @@ proc main() =
   # name changes the total by the difference in name length.
   let addrBytes = hopAddr.bytes().len
   let sizeWithoutKey = encoded.len - MixPublicKeySize
-  let rotationsPerDay = int(chronos.hours(24).seconds div DefaultRotationInterval.seconds)
+  let rotationsPerDay = int(86400 div DefaultRotationInterval.seconds)
   proc sizeFor(keySize: int): JsonNode =
     %*{
       "mix_key_bytes": keySize,
@@ -129,7 +129,7 @@ proc main() =
     "sig_scheme": HybridSigName,
     "mix_key_scheme": MixKeySchemeName,
     "iterations": iters,
-    "signed_message_bytes": body.len,
+    "signed_message_bytes": msgBody.len,
     "mldsa65": mldsa65,
     "mldsa87": mldsa87,
     "secp256k1": {

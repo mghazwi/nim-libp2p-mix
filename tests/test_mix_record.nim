@@ -322,6 +322,19 @@ suite "Signed mix record (" & HybridSigName & ", mix key " & MixKeySchemeName & 
     key.clear()
     check restarted.newRecord(now = T0 + 6).record.seqNo > d.record.seqNo
 
+  test "a signer continues from a stored sequence number":
+    let signer = newSigner()
+    var key = signer.privateKey
+    defer:
+      key.clear()
+    # The previous run signed with a clock far ahead; this run's clock is right.
+    let resumed =
+      MixRecordSigner.new(key, rng(), lastSeqNo = (T0 + 1_000_000) * 1000).expect("signer")
+    check resumed.newRecord(now = T0).record.seqNo == (T0 + 1_000_000) * 1000 + 1
+    let exhausted =
+      MixRecordSigner.new(key, rng(), lastSeqNo = high(uint64)).expect("signer")
+    check exhausted.signRecord(newMixKey(), [maddr("/ip4/10.0.0.1/tcp/1")], 1, T0).isErr
+
   test "a zero lifetime is refused":
     let signer = newSigner()
     check signer.signRecord(newMixKey(), [maddr("/ip4/10.0.0.1/tcp/1")], 0, T0).isErr

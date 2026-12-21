@@ -308,17 +308,27 @@ type MixRecordSigner* = ref object
   lastSeqNo: uint64
 
 proc new*(
-    T: typedesc[MixRecordSigner], privateKey: HybridPrivateKey, rng: Rng
+    T: typedesc[MixRecordSigner],
+    privateKey: HybridPrivateKey,
+    rng: Rng,
+    lastSeqNo: uint64 = 0,
 ): Result[MixRecordSigner, string] =
   ## A signer from stored keys. The PeerId is the one derived from the
-  ## secp256k1 key.
+  ## secp256k1 key. Pass the stored `lastSeqNo` of the previous run, if the
+  ## node keeps it, so that numbering continues even if the clock went back.
   if rng.isNil:
     return err("rng must not be nil")
   let publicKey = ?privateKey.publicKey()
   let peerId = PeerId.init(PublicKey(scheme: Secp256k1, skkey: publicKey.classical)).valueOr:
     return err("could not derive PeerId")
   ok(
-    MixRecordSigner(privateKey: privateKey, publicKey: publicKey, peerId: peerId, rng: rng)
+    MixRecordSigner(
+      privateKey: privateKey,
+      publicKey: publicKey,
+      peerId: peerId,
+      rng: rng,
+      lastSeqNo: lastSeqNo,
+    )
   )
 
 proc generate*(
@@ -348,12 +358,14 @@ func lastSeqNo*(signer: MixRecordSigner): uint64 =
 proc destroy*(signer: MixRecordSigner) =
   signer.privateKey.clear()
 
-proc nextSeqNo(signer: MixRecordSigner, now: uint64): uint64 =
+proc nextSeqNo(signer: MixRecordSigner, now: uint64): Result[uint64, string] =
   ## Strictly increasing, and seeded from the clock (milliseconds) so that a
   ## restarted node, which has forgotten its counter, still signs numbers above
   ## the ones it used before.
+  if signer.lastSeqNo == high(uint64):
+    return err("sequence numbers exhausted")
   signer.lastSeqNo = max(signer.lastSeqNo + 1, now * 1000)
-  signer.lastSeqNo
+  ok(signer.lastSeqNo)
 
 proc signRecord*(
     signer: MixRecordSigner,
@@ -366,9 +378,11 @@ proc signRecord*(
   ## with the next sequence number.
   if lifetime == 0:
     return err("record lifetime must be > 0")
+  if now > high(uint64) div 1000 or lifetime > high(uint64) - now:
+    return err("time out of range")
   let record = MixRecord(
     peerId: signer.peerId,
-    seqNo: signer.nextSeqNo(now),
+    seqNo: ?signer.nextSeqNo(now),
     notBefore: now,
     notAfter: now + lifetime,
     mixPubKey: mixPubKey,
