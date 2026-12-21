@@ -18,7 +18,7 @@
 import std/[algorithm, json, monotimes, os, strutils, times]
 import results
 import libp2p/crypto/crypto
-import ../libp2p_mix/[delay, mix_keys, serialization, sphinx, tag_manager]
+import ../libp2p_mix/[delay, mix_keys, serialization, outfox, tag_manager]
 import ../libp2p_mix/pq/kem
 
 # ---------------------------------------------------------------------------
@@ -26,16 +26,63 @@ import ../libp2p_mix/pq/kem
 # ---------------------------------------------------------------------------
 
 const
-  FormatName = "sphinx-nike" ## packet format of this branch
-  KeyScheme = MixKeySchemeName ## public-key scheme the format is built with
+  FormatName = "outfox" ## packet format of this branch
+  KeyScheme = KemName ## public-key scheme the format is built with
   HopCount = PathLength ## hops in a path (L)
-  MaxHops = r ## maximum path length the header is padded for
-  BenchHeaderSize = HeaderSize
-  BenchPacketSize = PacketSize
+  MaxHops = PathLength ## Outfox has no padding for longer paths: fixed L
+  BenchHeaderSize = HeaderSize ## at the first hop; one layer less per hop
+  BenchPacketSize = WirePacketSize ## at the first hop (the largest on the wire)
   BenchMessageSize = MessageSize ## application bytes one packet carries
   BenchSurbSize = SurbSize ## one SURB as embedded in a payload
   BenchPublicKeySize = MixPublicKeySize ## what a node publishes per mix key
-  FormatNotes: seq[string] = @[]
+  ReplyDataWithOneSurb = MessageSize - 2 - 1 - SurbLenSize - SurbSize
+    ## Bytes left for data next to one SURB: message, minus the padding length
+    ## field, a one-byte codec length (empty codec) and the SURB count byte.
+  MinUsefulReplyData = 256
+  HasSurbs = ReplyDataWithOneSurb >= MinUsefulReplyData
+    ## Below this the build is treated as forward-only and SURB timings are null.
+
+proc perHop(size: proc(layers: int): int {.noSideEffect.}): string =
+  for layers in countdown(PathLength, 1):
+    if result.len > 0:
+      result.add("/")
+    result.add($size(layers))
+
+let FormatNotes: seq[string] = block:
+  var notes = @[
+    "sizes.header and sizes.packet are at the FIRST hop; the packet loses " &
+      $LayerSize & " bytes (one layer) at each hop",
+    "header bytes at hop 1/2/3: " & perHop(headerSize),
+    "packet bytes at hop 1/2/3: " & perHop(packetSize) &
+      (if PadWire: " before padding; on the wire every hop carries " & $WirePacketSize &
+        " (-d:mixOutfoxPadWire)"
+      else: ""),
+    "layer = KEM ciphertext " & $CiphertextSize & " + routing info " & $RoutingInfoSize &
+      " + tag " & $GammaSize,
+    "mixMessageSize=" & $MessageSize &
+      " (compile-time; this branch defaults to 8192, the classical format uses 3968)",
+    "max_hops equals hops: an Outfox header is not padded for longer paths",
+    "times include wire encoding/decoding and the replay-tag check, as on the base branch",
+  ]
+  if HasSurbs:
+    notes.add(
+      "next to one SURB a message carries " & $ReplyDataWithOneSurb & " bytes of data"
+    )
+  elif MaxSurbsPerMessage == 0:
+    notes.add(
+      "forward-only build: one SURB (" & $SurbSize & " B) does not fit a " & $MessageSize &
+        "-byte message, so SURB embedding returns an error and surb timings are null"
+    )
+  else:
+    notes.add(
+      "treated as forward-only: one SURB (" & $SurbSize & " B) fits a " & $MessageSize &
+        "-byte message but leaves only " & $ReplyDataWithOneSurb &
+        " bytes of data (< " & $MinUsefulReplyData &
+        "), so surb timings are null; surbs_per_message is the arithmetic count"
+    )
+  notes
+
+let adapterRng = newRng() ## for the random wire padding of -d:mixOutfoxPadWire
 
 type Path = object
   privateKeys: seq[MixPrivateKey]
@@ -58,9 +105,10 @@ proc benchKeygen(rng: Rng) =
 
 proc benchWrap(path: Path, message: seq[byte], rng: Rng): seq[byte] =
   ## Build one forward packet; returns its wire bytes.
-  wrapInSphinxPacket(message, path.publicKeys, path.delays, path.hops, path.dest, rng)
-    .expect("wrap")
-    .serialize()
+  let packet = wrapInOutfoxPacket(
+    message, path.publicKeys, path.delays, path.hops, path.dest, rng
+  ).expect("wrap")
+  toWire(packet.serialize(), rng).expect("wire")
 
 proc benchProcess(
     path: Path, hop: int, wire: seq[byte], tm: var TagManager
@@ -68,11 +116,13 @@ proc benchProcess(
   ## Process `wire` at hop `hop` (0-based), including parsing and the replay
   ## check. Returns the wire bytes for the next hop, or the delivered message
   ## at the last hop.
-  let packet = SphinxPacket.deserialize(wire).expect("deserialize")
-  let res = processSphinxPacket(packet, path.privateKeys[hop], tm).expect("process")
+  let packet = OutfoxPacket.fromWire(wire).expect("deserialize")
+  var res = processOutfoxPacket(
+    packet, path.privateKeys[hop], path.publicKeys[hop], tm
+  ).expect("process")
   case res.status
   of Intermediate:
-    res.serializedSphinxPacket
+    toWire(move(res.serializedPacket), adapterRng).expect("wire")
   of Exit:
     res.messageChunk
   of Reply:
@@ -98,16 +148,14 @@ proc benchCreateSurb(path: Path, rng: Rng): BuiltSurb =
   result.credential = move(created.credential)
 
 proc benchUseSurb(built: BuiltSurb, message: seq[byte]): seq[byte] =
-  useSURB(built.surb, message).serialize()
+  toWire(useSURB(built.surb, message).serialize(), adapterRng).expect("wire")
 
 proc benchRecoverReply(built: BuiltSurb, delivered: seq[byte]): seq[byte] =
-  recoverSphinxReply(
+  recoverOutfoxReply(
     built.credential,
     RawSurbReply(identifier: built.credential.identifier, encryptedPayload: delivered),
   )
     .expect("recover reply")
-
-const HasSurbs = true
 
 # ---------------------------------------------------------------------------
 # Harness: identical on every branch.

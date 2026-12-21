@@ -215,9 +215,16 @@ suite "Outfox Tests":
       wrapInOutfoxPacket(message, publicKeys, delay, hops, dest, rng()).get()
     # First and last byte: for the hybrid schemes these are in the ML-KEM part
     # and in the X25519 part of the ciphertext.
-    for index in [0, CiphertextSize div 2, CiphertextSize - 1]:
+    # 0x80 on the last byte is the X25519 high bit, which the curve operation
+    # ignores: the KEM binds the secret to the ciphertext bytes all the same.
+    for (index, mask) in [
+      (0, 0x04'u8),
+      (CiphertextSize div 2, 0x04'u8),
+      (CiphertextSize - 1, 0x04'u8),
+      (CiphertextSize - 1, 0x80'u8),
+    ]:
       var tampered = packet
-      tampered.Hdr.bytes[index] = tampered.Hdr.bytes[index] xor 0x04
+      tampered.Hdr.bytes[index] = tampered.Hdr.bytes[index] xor mask
       let processed = processOutfoxPacket(tampered, privateKeys[0], publicKeys[0], tm)
         .expect("processing")
       check processed.status == InvalidMAC
@@ -407,6 +414,42 @@ suite "Outfox Tests":
     check recoverOutfoxReply(created.credential, rawReply).get() == message
     created.credential.wipe()
     check recoverOutfoxReply(created.credential, rawReply).isErr
+
+  test "create and use surb message sizes":
+    let messageSizes = @[32, 64, 128, 256, 512]
+    for size in messageSizes:
+      let (_, privateKeys, publicKeys, delay, hops, _) = createDummyData()
+      var message = newSeq[byte](MessageSize)
+      randomize()
+      for i in 0 ..< size:
+        message[i] = byte(rand(255))
+
+      let created = createSURB(publicKeys, delay, hops, randomI(), rng()).expectMove(
+          "Create SURB error"
+        )
+      var packetBytes = useSURB(created.surb, message).serialize()
+      check packetBytes.len == PacketSize
+
+      for i in 0 ..< PathLength:
+        let processed = processOutfoxPacket(
+          reparse(packetBytes), privateKeys[i], publicKeys[i], tm
+        ).expect("Outfox processing error")
+        if i < PathLength - 1:
+          check:
+            processed.status == Intermediate
+            processed.serializedPacket.len == packetSize(PathLength - i - 1)
+          packetBytes = processed.serializedPacket
+        else:
+          check processed.status == Reply
+          let msg = recoverOutfoxReply(
+              created.credential,
+              RawSurbReply(
+                identifier: created.credential.identifier,
+                encryptedPayload: processed.delta_prime,
+              ),
+            )
+            .expect("Reply processing failed")
+          check msg == message
 
   test "a SURB survives serialization":
     let (message, privateKeys, publicKeys, delay, hops, _) = createDummyData()

@@ -24,7 +24,7 @@ proc mockBuildCoverPacket(): BuildCoverPacketProc =
   ): Future[Result[CoverPacketBuild, string]] {.async: (raises: [CancelledError]).} =
     return ok(
       CoverPacketBuild(
-        packet: newSeq[byte](PacketSize),
+        packet: newSeq[byte](WirePacketSize),
         firstHopPeerId: pid,
         firstHopAddr: ma,
         proofToken: @[0x42.byte],
@@ -39,7 +39,7 @@ proc mockBuildCoverPacketNoToken(): BuildCoverPacketProc =
   ): Future[Result[CoverPacketBuild, string]] {.async: (raises: [CancelledError]).} =
     return ok(
       CoverPacketBuild(
-        packet: newSeq[byte](PacketSize), firstHopPeerId: pid, firstHopAddr: ma
+        packet: newSeq[byte](WirePacketSize), firstHopPeerId: pid, firstHopAddr: ma
       )
     )
 
@@ -326,7 +326,7 @@ suite "ConstantRateCoverTraffic":
         await sleepAsync(80.milliseconds)
         return ok(
           CoverPacketBuild(
-            packet: newSeq[byte](PacketSize),
+            packet: newSeq[byte](WirePacketSize),
             firstHopPeerId: pid,
             firstHopAddr: ma,
             proofToken: @[0x42.byte],
@@ -463,7 +463,7 @@ suite "ConstantRateCoverTraffic":
         await buildGate.wait()
         return ok(
           CoverPacketBuild(
-            packet: newSeq[byte](PacketSize),
+            packet: newSeq[byte](WirePacketSize),
             firstHopPeerId: pid,
             firstHopAddr: ma,
             proofToken: @[0x7B.byte],
@@ -586,7 +586,7 @@ suite "CoverTraffic Pre-computation":
 
     # Second: queue empty, falls back to on-demand
     waitFor ct.emitCoverPacket()
-    check sentPackets[][1].len == PacketSize
+    check sentPackets[][1].len == WirePacketSize
 
   test "epoch change clears stale cover packets":
     let ct = ConstantRateCoverTraffic.new(
@@ -630,8 +630,8 @@ suite "CoverTraffic Pre-computation":
     # Stale proof: should rebuild on-demand but consume only 1 slot
     check ct.slotPool.coverClaimed == 1
     check sentPackets[].len == 1
-    # The sent packet should be on-demand (PacketSize), not the prebuilt one
-    check sentPackets[][0].len == PacketSize
+    # The sent packet should be on-demand (WirePacketSize), not the prebuilt one
+    check sentPackets[][0].len == WirePacketSize
 
     # Second emission should still succeed (1 of 2 slots used)
     waitFor ct.emitCoverPacket()
@@ -671,7 +671,7 @@ suite "CoverTraffic Pre-computation":
     waitFor ct.emitCoverPacket()
     check:
       sentPackets[].len == 2
-      sentPackets[][0].len == PacketSize # rebuilt on demand
+      sentPackets[][0].len == WirePacketSize # rebuilt on demand
       sentPackets[][1] == @[0xBB.byte]
       reclaimed[] == @[@[0xAA.byte]]
       ct.slotPool.coverClaimed == 2

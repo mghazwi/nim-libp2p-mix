@@ -10,7 +10,7 @@
 ## A packet for hops N_0 .. N_{L-1} is (h_0, ep_0) with, for i = L-1 downto 0:
 ##
 ##   (c_i, shk_i)       = KEM.Enc(pk_i)
-##   (s^h_i, s^p_i)     = KDF(shk_i, ctx = c_i || pk_i || session id)
+##   (s^h_i, s^p_i)     = KDF(shk_i, ctx = session id || c_i || pk_i)
 ##   (beta_i, gamma_i)  = AEAD.Enc(s^h_i, R_i || h_{i+1})        (h_L is empty)
 ##   h_i                = c_i || beta_i || gamma_i
 ##   ep_i               = SE.Enc(s^p_i, ep_{i+1})                 (ep_L = 0^k || m)
@@ -72,7 +72,7 @@ proc expandKey(prk: SymKey, label: string): SymKey {.raises: [].} =
 proc deriveLayerKeys(
     sharedSecret: KemSharedSecret, ciphertext: openArray[byte], publicKey: MixPublicKey
 ): LayerKeys {.raises: [].} =
-  ## The paper's KDF(shk, ctx) with ctx = c || pk || session id, as HKDF-SHA-256:
+  ## The paper's KDF(shk, ctx) with ctx = session id || c || pk, as HKDF-SHA-256:
   ## the context is hashed into the salt, the shared secret is the input key.
   var h: sha256
   h.init()

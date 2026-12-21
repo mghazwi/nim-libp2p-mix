@@ -36,7 +36,7 @@ suite "Cover Traffic - Integration":
   asyncTeardown:
     checkTrackers()
 
-  asyncTest "buildCoverPacket produces valid Sphinx that can be processed by each hop":
+  asyncTest "buildCoverPacket produces a valid Outfox packet that can be processed by each hop":
     let nodes = await setupMixNodes(5)
     startAndDeferStop(nodes)
 
@@ -45,12 +45,13 @@ suite "Cover Traffic - Integration":
     check buildRes.isOk
     let built = buildRes.get()
 
-    check built.packet.len == PacketSize
+    check built.packet.len == WirePacketSize
     check built.firstHopPeerId != node.switch.peerInfo.peerId
 
-    # Verify the packet can be deserialized as a valid Sphinx packet
-    let sphinxPacket = SphinxPacket.deserialize(built.packet)
-    check sphinxPacket.isOk
+    # Verify the packet can be deserialized as a valid Outfox packet
+    let outfoxPacket = OutfoxPacket.fromWire(built.packet)
+    check outfoxPacket.isOk
+    check outfoxPacket.get().Hdr.layers == PathLength
 
   asyncTest "cover packet traverses network and is silently discarded at exit":
     let nodes = await setupMixNodes(

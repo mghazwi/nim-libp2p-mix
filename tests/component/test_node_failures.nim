@@ -328,7 +328,12 @@ suite "Mix Protocol - Node Failures":
       .toConnection(
         destNode.toMixDestination(),
         pingProto.codec,
-        MixParameters(expectReply: Opt.some(true), numSurbs: Opt.some(byte(4))),
+        # As many SURBs as one message holds (an Outfox SURB holds a whole
+        # header; more than that fails earlier, at the size check).
+        MixParameters(
+          expectReply: Opt.some(true),
+          numSurbs: Opt.some(byte(min(4, MaxSurbsPerMessage))),
+        ),
       )
       .expect("could not build connection")
     defer:

@@ -30,7 +30,7 @@ suite "Mix Protocol - Security":
       await conn.close()
 
     # Send a "corrupted packet" - raw bytes that are not initialized according to the MixMessage structure
-    await conn.writeLp(newSeq[byte](PacketSize))
+    await conn.writeLp(newSeq[byte](WirePacketSize))
 
     # Wait briefly to give the mix node time to process, then try to read.
     # Assert that MixProtocol doesn't send any information back in case of a failure.

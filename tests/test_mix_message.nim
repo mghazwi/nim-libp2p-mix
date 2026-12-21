@@ -103,16 +103,27 @@ suite "mix_message_tests":
     check:
       size0.get() > 0
 
-    # Adding 1 SURB should reduce available size by a fixed amount (SurbSize)
-    let size1 = getMaxMessageSizeForCodec(codec, 1)
-    check:
-      size1.get() < size0.get()
-    let surbOverhead = size0.get() - size1.get()
+    # Adding 1 SURB should reduce available size by a fixed amount (SurbSize).
+    # How many Outfox SURBs fit depends on the KEM and on -d:mixMessageSize.
+    when MaxSurbsPerMessage >= 1:
+      let size1 = getMaxMessageSizeForCodec(codec, 1)
+      check:
+        size1.get() < size0.get()
+        size0.get() - size1.get() == SurbSize
+      let surbOverhead = size0.get() - size1.get()
 
-    # Adding 2 SURBs should reduce by exactly double the per-SURB overhead
-    let size2 = getMaxMessageSizeForCodec(codec, 2)
-    check:
-      size2.get() == size0.get() - 2 * surbOverhead
+      # Adding 2 SURBs should reduce by exactly double the per-SURB overhead
+      when MaxSurbsPerMessage >= 2:
+        let size2 = getMaxMessageSizeForCodec(codec, 2)
+        check:
+          size2.get() == size0.get() - 2 * surbOverhead
+    else:
+      let size1 = getMaxMessageSizeForCodec(codec, 1)
+      check:
+        size1.isErr
+        size1.error.startsWith("SURBs are not available in this build")
+
+    check getMaxMessageSizeForCodec(codec, uint8(MaxSurbsPerMessage + 1)).isErr
 
     # A longer codec should return a smaller max message size
     let longCodec = "/test/with/a/much/longer/codec/name/1.0.0"
@@ -161,56 +172,82 @@ suite "mix_message_tests":
     waitFor mix.stop()
     check failures() == notRunning
 
-  test "a send larger than the capacity fails before any peer selection":
-    # The pool is empty, so a peer selection would fail with its own error.
-    let info = MixNodeInfo.generateRandom(0, rng())
-    let mix =
-      MixProtocol.new(info, createSwitch(info.multiAddr, Opt.some(info.libp2pPrivKey)))
-    waitFor mix.start()
-    defer:
-      waitFor mix.stop()
-    let codec = "/test/1.0.0"
-    let capacity = getMaxMessageSizeForCodec(codec, 1).get()
-    let before = entryErrors("INVALID_SIZE")
-    let other = MixNodeInfo.generateRandom(0, rng())
-    let sent = waitFor mix.anonymizeLocalProtocolSend(
-      newAsyncQueue[seq[byte]](),
-      newSeq[byte](capacity + 1),
-      codec,
-      MixDestination.init(other.peerId, other.multiAddr),
-      1,
-    )
-    check:
-      sent.isErr
-      sent.error.startsWith("message exceeds the codec and reply payload capacity")
-      entryErrors("INVALID_SIZE") == before + 1
+  when MaxSurbsPerMessage >= 1:
+    test "a send larger than the capacity fails before any peer selection":
+      # The pool is empty, so a peer selection would fail with its own error.
+      let info = MixNodeInfo.generateRandom(0, rng())
+      let mix =
+        MixProtocol.new(info, createSwitch(info.multiAddr, Opt.some(info.libp2pPrivKey)))
+      waitFor mix.start()
+      defer:
+        waitFor mix.stop()
+      let codec = "/test/1.0.0"
+      let capacity = getMaxMessageSizeForCodec(codec, 1).get()
+      let before = entryErrors("INVALID_SIZE")
+      let other = MixNodeInfo.generateRandom(0, rng())
+      let sent = waitFor mix.anonymizeLocalProtocolSend(
+        newAsyncQueue[seq[byte]](),
+        newSeq[byte](capacity + 1),
+        codec,
+        MixDestination.init(other.peerId, other.multiAddr),
+        1,
+      )
+      check:
+        sent.isErr
+        sent.error.startsWith("message exceeds the codec and reply payload capacity")
+        entryErrors("INVALID_SIZE") == before + 1
 
-  test "a send of exactly the capacity with a reply passes the size check":
-    # The pool is empty, so a send that passes the size check fails at the peer
-    # selection with LOW_MIX_POOL.
-    let info = MixNodeInfo.generateRandom(0, rng())
-    let mix =
-      MixProtocol.new(info, createSwitch(info.multiAddr, Opt.some(info.libp2pPrivKey)))
-    waitFor mix.start()
-    defer:
-      waitFor mix.stop()
-    let codec = "/test/1.0.0"
-    let capacity = getMaxMessageSizeForCodec(codec, 1).get()
-    let invalidBefore = entryErrors("INVALID_SIZE")
-    let lowPoolBefore = entryErrors("LOW_MIX_POOL")
-    let other = MixNodeInfo.generateRandom(0, rng())
-    let sent = waitFor mix.anonymizeLocalProtocolSend(
-      newAsyncQueue[seq[byte]](),
-      newSeq[byte](capacity),
-      codec,
-      MixDestination.init(other.peerId, other.multiAddr),
-      1,
-    )
-    check:
-      sent.isErr
-      sent.error.startsWith("Not enough mix nodes for a send")
-      entryErrors("INVALID_SIZE") == invalidBefore
-      entryErrors("LOW_MIX_POOL") == lowPoolBefore + 1
+    test "a send of exactly the capacity with a reply passes the size check":
+      # The pool is empty, so a send that passes the size check fails at the peer
+      # selection with LOW_MIX_POOL.
+      let info = MixNodeInfo.generateRandom(0, rng())
+      let mix =
+        MixProtocol.new(info, createSwitch(info.multiAddr, Opt.some(info.libp2pPrivKey)))
+      waitFor mix.start()
+      defer:
+        waitFor mix.stop()
+      let codec = "/test/1.0.0"
+      let capacity = getMaxMessageSizeForCodec(codec, 1).get()
+      let invalidBefore = entryErrors("INVALID_SIZE")
+      let lowPoolBefore = entryErrors("LOW_MIX_POOL")
+      let other = MixNodeInfo.generateRandom(0, rng())
+      let sent = waitFor mix.anonymizeLocalProtocolSend(
+        newAsyncQueue[seq[byte]](),
+        newSeq[byte](capacity),
+        codec,
+        MixDestination.init(other.peerId, other.multiAddr),
+        1,
+      )
+      check:
+        sent.isErr
+        sent.error.startsWith("Not enough mix nodes for a send")
+        entryErrors("INVALID_SIZE") == invalidBefore
+        entryErrors("LOW_MIX_POOL") == lowPoolBefore + 1
+
+  else:
+    test "a send with a SURB fails with a clear error when none fits":
+      # Forward-only build: an Outfox SURB is larger than a message.
+      let info = MixNodeInfo.generateRandom(0, rng())
+      let mix = MixProtocol.new(
+        info, createSwitch(info.multiAddr, Opt.some(info.libp2pPrivKey))
+      )
+      waitFor mix.start()
+      defer:
+        waitFor mix.stop()
+      let before = entryErrors("INVALID_SIZE")
+      let other = MixNodeInfo.generateRandom(0, rng())
+      let sent = waitFor mix.anonymizeLocalProtocolSend(
+        newAsyncQueue[seq[byte]](),
+        @[1.byte],
+        "/test/1.0.0",
+        MixDestination.init(other.peerId, other.multiAddr),
+        1,
+      )
+      check:
+        sent.isErr
+        sent.error.startsWith("SURBs are not available in this build")
+        entryErrors("INVALID_SIZE") == before + 1
+        getMaxMessageSizeForCodec("/test/1.0.0", 1).isErr
 
   test "a codec that leaves no capacity fails and counts INVALID_SIZE":
     let info = MixNodeInfo.generateRandom(0, rng())
