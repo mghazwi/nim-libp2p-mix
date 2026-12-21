@@ -5,7 +5,11 @@ import results
 import ./delay
 
 const
-  k* = 16 # Security parameter
+  k* = 16 # Security parameter: MAC tag, integrity prefix and header block unit
+  SymKeySize* = 32
+    # Symmetric key size. 256-bit keys keep ~128-bit security against Grover
+    # search; tags and the block unit `k` stay 128-bit (no quantum speed-up
+    # applies to guessing a tag online).
   r* = 5 # Maximum path length
   t* = 6 # t.k - combined length of next hop address and delay
   AlphaSize* = 32 # Group element
@@ -16,7 +20,7 @@ const
   PacketSize* = 4608 # Total packet size (from spec)
   MessageSize* = PacketSize - HeaderSize - k # Size of the message itself
   PayloadSize* = MessageSize + k # Total payload size
-  SurbSize* = HeaderSize + AddrSize + k
+  SurbSize* = HeaderSize + AddrSize + SymKeySize
     # Size of a surb packet inside the message payload
   SurbLenSize* = 1 # Size of the field storing the number of surbs
   SurbIdLen* = k # Size of the identifier used when sending a message with surb
@@ -208,8 +212,8 @@ type
     key*: Key
 
 proc serializeSurb*(surb: SURB): Result[seq[byte], string] =
-  if surb.key.len != k:
-    return err("SURB key must be exactly " & $k & " bytes")
+  if surb.key.len != SymKeySize:
+    return err("SURB key must be exactly " & $SymKeySize & " bytes")
   if surb.hop.MultiAddress.len notin [0, AddrSize]:
     return err("invalid SURB hop address length")
   if surb.header.Alpha.len != AlphaSize or surb.header.Beta.len != BetaSize or
@@ -225,7 +229,7 @@ proc deserializeSurb*(data: openArray[byte]): Result[SURB, string] =
   let
     hop = ?Hop.deserialize(?data.readBytes(offset, Opt.some(AddrSize)))
     header = ?Header.deserialize(?data.readBytes(offset, Opt.some(HeaderSize)))
-    key = ?data.readBytes(offset, Opt.some(k))
+    key = ?data.readBytes(offset, Opt.some(SymKeySize))
   ok(SURB(hop: hop, header: header, key: key))
 
 proc serializeMessageWithSURBs*(

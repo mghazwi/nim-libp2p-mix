@@ -10,7 +10,7 @@ import ./tools/[unittest]
 suite "cryptographic_functions_tests":
   test "aes_ctr_encrypt_decrypt":
     let
-      key = cast[array[16, byte]]("thisis16byteskey")
+      key = cast[array[32, byte]]("thisis32byteskeythisis32byteskey")
       iv = cast[array[16, byte]]("thisis16bytesiv!")
       data: seq[byte] = cast[seq[byte]]("thisisdata")
 
@@ -34,7 +34,7 @@ suite "cryptographic_functions_tests":
   test "kdf_computation":
     let
       key: seq[byte] = cast[seq[byte]]("thisiskey")
-      expectedKdfHex = "37c9842d37dc404854428a0a3554dcaa"
+      expectedKdfHex = "37c9842d37dc404854428a0a3554dcaa778691cfe25aba1efefc97e659f7b973"
       expectedKdf = fromHex(expectedKdfHex)
       derivedKey = kdf(key)
 
@@ -52,7 +52,7 @@ suite "cryptographic_functions_tests":
 
   test "aes_ctr_empty_data":
     let
-      key = cast[array[16, byte]]("thisis16byteskey")
+      key = cast[array[32, byte]]("thisis32byteskeythisis32byteskey")
       iv = cast[array[16, byte]]("thisis16bytesiv!")
       emptyData: array[0, byte] = []
 
@@ -76,7 +76,7 @@ suite "cryptographic_functions_tests":
   test "kdf_empty_key":
     let
       emptyKey: array[0, byte] = []
-      expectedKdfHex = "e3b0c44298fc1c149afbf4c8996fb924"
+      expectedKdfHex = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
       expectedKdf = fromHex(expectedKdfHex)
       derivedKey = kdf(emptyKey)
 
@@ -94,7 +94,7 @@ suite "cryptographic_functions_tests":
 
   test "aes_ctr_start_index_zero_index":
     let
-      key = cast[array[16, byte]]("thisis16byteskey")
+      key = cast[array[32, byte]]("thisis32byteskeythisis32byteskey")
       iv = cast[array[16, byte]]("thisis16bytesiv!")
       data: seq[byte] = cast[seq[byte]]("thisisdata")
       startIndex = 0
@@ -106,7 +106,7 @@ suite "cryptographic_functions_tests":
 
   test "aes_ctr_start_index_empty_data":
     let
-      key = cast[array[16, byte]]("thisis16byteskey")
+      key = cast[array[32, byte]]("thisis32byteskeythisis32byteskey")
       iv = cast[array[16, byte]]("thisis16bytesiv!")
       emptyData: array[0, byte] = []
       startIndex = 0
@@ -117,7 +117,7 @@ suite "cryptographic_functions_tests":
 
   test "aes_ctr_start_index_middle":
     let
-      key = cast[array[16, byte]]("thisis16byteskey")
+      key = cast[array[32, byte]]("thisis32byteskeythisis32byteskey")
       iv = cast[array[16, byte]]("thisis16bytesiv!")
       data: seq[byte] = cast[seq[byte]]("thisisverylongdata")
       startIndex = 16

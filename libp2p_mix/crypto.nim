@@ -4,14 +4,18 @@
 import endians, nimcrypto
 import ./lioness # LIONESS interface types (Digest, LionessScheme) for the Mix scheme
 
+const
+  AesKeySize* = 32 # AES-256
+  AesIvSize* = 16
+
 proc aes_ctr*(key, iv, data: openArray[byte]): seq[byte] =
-  ## Processes 'data' using AES in CTR mode.
+  ## Processes 'data' using AES-256 in CTR mode.
   ## For CTR mode, the same function handles both encryption and decryption.
-  doAssert key.len == 16, "Key must be 16 bytes for AES-128"
-  doAssert iv.len == 16, "IV must be 16 bytes for AES-128"
+  doAssert key.len == AesKeySize, "Key must be 32 bytes for AES-256"
+  doAssert iv.len == AesIvSize, "IV must be 16 bytes"
 
   var
-    ctx: CTR[aes128]
+    ctx: CTR[aes256]
     output = newSeq[byte](data.len)
 
   ctx.init(key, iv)
@@ -30,8 +34,8 @@ proc advance_ctr*(iv: var openArray[byte], blocks: uint64) =
 proc aes_ctr_start_index*(key, iv, data: openArray[byte], startIndex: int): seq[byte] =
   ## Encrypts 'data' using AES in CTR mode from startIndex, without processing all preceding data.
   ## For CTR mode, the same function handles both encryption and decryption.
-  doAssert key.len == 16, "Key must be 16 bytes for AES-128"
-  doAssert iv.len == 16, "IV must be 16 bytes for AES-128"
+  doAssert key.len == AesKeySize, "Key must be 32 bytes for AES-256"
+  doAssert iv.len == AesIvSize, "IV must be 16 bytes"
   doAssert startIndex mod 16 == 0, "Start index must be a multiple of 16"
 
   var advIV = @iv
@@ -49,11 +53,18 @@ proc sha256_hash*(data: openArray[byte]): array[32, byte] =
   return sha256.digest(data).data
 
 proc kdf*(key: openArray[byte]): seq[byte] =
-  ## Returns the hash of 'key' truncated to 16 bytes.
+  ## Returns the 32-byte SHA-256 hash of 'key' (a 256-bit symmetric key).
   var hash = sha256_hash(key)
   defer:
     burnMem(hash)
-  return hash[0 .. 15]
+  return @hash
+
+proc kdfIv*(key: openArray[byte]): seq[byte] =
+  ## Returns the hash of 'key' truncated to the 16-byte AES-CTR IV size.
+  var hash = sha256_hash(key)
+  defer:
+    burnMem(hash)
+  return hash[0 ..< AesIvSize]
 
 proc hmac*(key, data: openArray[byte]): seq[byte] =
   ## Computes a HMAC for 'data' using given 'key'.
@@ -70,12 +81,15 @@ proc hmac*(key, data: openArray[byte]): seq[byte] =
 proc aesCtrStream*(
     key: openArray[byte], data: var openArray[byte]
 ) {.nimcall, gcsafe, raises: [].} =
-  ## LIONESS stream cipher S (LIP-183 §4.1): the mu-byte round key is split as
-  ## k_aes (first 16 bytes) || IV (last 16 bytes); the AES-CTR keystream is
-  ## XORed into `data` in place.
+  ## LIONESS stream cipher S: the mu-byte round key is the AES-256 key and the
+  ## IV is all zero; the AES-CTR keystream is XORed into `data` in place.
+  ## This departs from LIP-183 §4.1 (AES-128, key split as k_aes || IV) to get a
+  ## 256-bit stream key. A fixed IV is sound here because LIONESS keys the
+  ## stream with K xor L, which is used for this one block only.
   doAssert key.len == Mu, "LIONESS stream key must be Mu bytes"
-  var ctx: CTR[aes128]
-  ctx.init(key.toOpenArray(0, 15), key.toOpenArray(16, Mu - 1))
+  const zeroIv = default(array[AesIvSize, byte])
+  var ctx: CTR[aes256]
+  ctx.init(key, zeroIv)
   ctx.encrypt(data, data)
   ctx.clear()
 

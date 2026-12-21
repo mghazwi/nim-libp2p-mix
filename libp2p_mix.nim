@@ -4,7 +4,7 @@
 import
   ./libp2p_mix/[
     mix_protocol, mix_node, entry_connection, exit_layer, spam_protection,
-    delay_strategy, pool, key_rotation,
+    delay_strategy, pool, key_rotation, mix_keys,
   ]
 import libp2p/stream/connection
 import chronos
@@ -60,6 +60,9 @@ export SpamProtection
 export generateProof
 export verifyProof
 export CoverConf
+
+# Mix key types
+export MixPublicKey, MixPrivateKey, MixPublicKeySize, generateMixKeyPair
 
 # Key rotation exports
 export keyRotationEnabled

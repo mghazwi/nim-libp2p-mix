@@ -7,7 +7,7 @@ import random, results
 import chronos
 import libp2p/crypto/crypto
 import libp2p_mix/[curve25519, key_rotation, serialization, sphinx, tag_manager, delay]
-from libp2p_mix/crypto import aes_ctr, kdf
+from libp2p_mix/crypto import aes_ctr, kdf, kdfIv
 import ./tools/[unittest, crypto]
 
 # Helper function to pad/truncate message
@@ -55,7 +55,10 @@ proc exitPadding(packet: SphinxPacket, key: FieldElement): seq[byte] =
   proc headerKey(label: string): seq[byte] =
     kdf(@(label.toOpenArrayByte(0, label.high)) & secret)
 
-  let decoded = aes_ctr(headerKey("aes_key"), headerKey("iv"), beta)
+  proc headerIv(label: string): seq[byte] =
+    kdfIv(@(label.toOpenArrayByte(0, label.high)) & secret)
+
+  let decoded = aes_ctr(headerKey("aes_key"), headerIv("iv"), beta)
   let start = AddrSize + DelaySize + SurbIdLen
   let fillerStart = BetaSize - (PathLength - 1) * (t + 1) * k
   decoded[start ..< fillerStart]

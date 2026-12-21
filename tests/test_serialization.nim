@@ -15,7 +15,7 @@ proc makeSurb(seed: byte): SURB =
       newSeqWith(BetaSize, seed),
       newSeqWith(GammaSize, seed),
     ),
-    key: newSeqWith(k, seed),
+    key: newSeqWith(SymKeySize, seed),
   )
 
 suite "serialization_tests":

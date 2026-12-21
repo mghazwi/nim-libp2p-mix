@@ -12,7 +12,7 @@ import std/[sequtils, sets]
 import chronicles, chronos, results
 import libp2p/crypto/[crypto, curve25519]
 import nimcrypto/utils # burnMem
-import ./[curve25519, tag_manager]
+import ./[curve25519, mix_keys, tag_manager]
 
 logScope:
   topics = "key_rotation"
@@ -109,14 +109,14 @@ func surbHoldTime*(config: KeyRotationConfig): Duration =
 type MixKey* = ref object
   ## A mix key, and the replay table of the tags seen under it. Destroying it
   ## wipes both.
-  privateKey: FieldElement
-  publicKey: FieldElement
+  privateKey: MixPrivateKey
+  publicKey: MixPublicKey
   tags: HashSet[Tag]
   capacity: int
   expiresAt: Opt[Moment] ## End of the grace window, once the key is old
   destroyed: bool
 
-func publicKey*(key: MixKey): FieldElement =
+func publicKey*(key: MixKey): MixPublicKey =
   key.publicKey
 
 func isDestroyed*(key: MixKey): bool =
@@ -163,7 +163,7 @@ proc destroy(key: MixKey) =
   key.tags = initHashSet[Tag]()
   key.destroyed = true
 
-type KeyHandler* = proc(publicKey: FieldElement) {.gcsafe, raises: [].}
+type KeyHandler* = proc(publicKey: MixPublicKey) {.gcsafe, raises: [].}
   ## Receives each new current public key, to publish in place of the previous
   ## one. A node that does not relay packets for others does not publish its key
   ## (Mix Key Rotation spec §4). It runs inside the ring's updates, so it should
@@ -217,21 +217,19 @@ func len*(ring: MixKeyRing): int =
   ## Number of keys held.
   ring.keys.len
 
-func currentPublicKey*(ring: MixKeyRing): Opt[FieldElement] =
+func currentPublicKey*(ring: MixKeyRing): Opt[MixPublicKey] =
   ## The key for this node's own hop (Mix Key Rotation spec §5), or none before
   ## the first update.
   if ring.keys.len == 0:
-    return Opt.none(FieldElement)
+    return Opt.none(MixPublicKey)
   Opt.some(ring.keys[0].publicKey)
 
 proc rotate(ring: MixKeyRing, now: Moment) =
   if ring.keys.len > 0:
     ring.keys[0].expiresAt = Opt.some(now + ring.config.graceWindow)
-  var privateKey = Curve25519Key.random(ring.rng)
+  var (privateKey, publicKey) = generateMixKeyPair(ring.rng).expect("mix key generation")
   let key = MixKey(
-    privateKey: privateKey,
-    publicKey: public(privateKey),
-    capacity: ring.replayTableCapacity,
+    privateKey: privateKey, publicKey: publicKey, capacity: ring.replayTableCapacity
   )
   burnMem(privateKey)
   ring.keys.insert(key, 0)

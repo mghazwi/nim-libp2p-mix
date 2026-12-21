@@ -5,7 +5,7 @@ import chronicles, chronos, sequtils, results, sets
 import std/[strformat, tables], metrics
 import
   ./[
-    curve25519, delay, padding, mix_message, mix_node, sphinx, serialization,
+    curve25519, mix_keys, delay, padding, mix_message, mix_node, sphinx, serialization,
     tag_manager, mix_metrics, exit_layer, multiaddr, exit_connection, spam_protection,
     delay_strategy, pool, cover_traffic, surb_store, key_rotation,
   ]
@@ -184,7 +184,7 @@ func keyRotationEnabled*(mixProto: MixProtocol): bool {.raises: [].} =
   ## Whether this instance was configured with a key ring, even before startup.
   mixProto.keyRing.isSome()
 
-proc ownMixPubKey(mixProto: MixProtocol): Result[FieldElement, string] {.raises: [].} =
+proc ownMixPubKey(mixProto: MixProtocol): Result[MixPublicKey, string] {.raises: [].} =
   ## The public key for this node's own hop in a packet built now.
   let ring = mixProto.keyRing.valueOr:
     return ok(mixProto.mixNodeInfo.mixPubKey)
@@ -1033,7 +1033,7 @@ method buildSurb*(
     mixProto: MixProtocol, id: SURBIdentifier, destPeerId: PeerId, exitPeerId: PeerId
 ): Result[SurbBuild, string] {.base, gcsafe, raises: [].} =
   var
-    publicKeys: seq[FieldElement] = @[]
+    publicKeys: seq[MixPublicKey] = @[]
     hops: seq[Hop] = @[]
     delays: seq[Delay] = @[]
     pathPeerIds: seq[PeerId] = @[]
@@ -1378,7 +1378,7 @@ proc sendLocal(
     logConfig.metadata = Metadata.deserialize(msg)
 
   var
-    publicKeys: seq[FieldElement] = @[]
+    publicKeys: seq[MixPublicKey] = @[]
     hop: seq[Hop] = @[]
     delays: seq[Delay] = @[]
 
@@ -1690,7 +1690,7 @@ proc buildCoverPacket*(
   let recordsStaleAt = mixProto.nodePool.staleAt(nodes.mapIt(it.info.peerId))
 
   var
-    publicKeys: seq[FieldElement] = @[]
+    publicKeys: seq[MixPublicKey] = @[]
     hops: seq[Hop] = @[]
     delays: seq[Delay] = @[]
 

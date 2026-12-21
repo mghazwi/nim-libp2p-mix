@@ -103,6 +103,13 @@ proc deriveKey(label: string, sBytes: seq[byte]): seq[byte] {.raises: [].} =
     burnMem(material)
   material.kdf()
 
+proc deriveIv(label: string, sBytes: seq[byte]): seq[byte] {.raises: [].} =
+  ## As deriveKey, truncated to the AES-CTR IV size.
+  var material = deriveKeyMaterial(label, sBytes)
+  defer:
+    burnMem(material)
+  material.kdfIv()
+
 proc isZeros(data: seq[byte], startIdx: int, endIdx: int): bool =
   doAssert 0 <= startIdx and endIdx < data.len and startIdx <= endIdx
   for i in startIdx .. endIdx:
@@ -117,7 +124,7 @@ proc computeFillerStrings(s: seq[seq[byte]]): Result[seq[byte], string] =
     # Derive AES key and IV
     var
       aes_key = deriveKey(AesKeyLabel, s[i - 1])
-      iv = deriveKey(IvLabel, s[i - 1])
+      iv = deriveIv(IvLabel, s[i - 1])
     defer:
       burnMem(aes_key)
       burnMem(iv)
@@ -158,7 +165,7 @@ proc computeBetaGamma(
     var
       beta_aes_key = deriveKey(AesKeyLabel, s[i])
       mac_key = deriveKey(MacKeyLabel, s[i])
-      beta_iv = deriveKey(IvLabel, s[i])
+      beta_iv = deriveIv(IvLabel, s[i])
     defer:
       burnMem(beta_aes_key)
       burnMem(mac_key)
@@ -268,7 +275,7 @@ proc createSURB*(
     return err("Error in beta and gamma generation: " & error)
 
   # Generate key
-  var key = newSeqUninit[byte](k)
+  var key = newSeqUninit[byte](SymKeySize)
   rng.generate(key)
 
   return ok(
@@ -446,7 +453,7 @@ proc peelLayer(
   # Derive AES key and IV for the header (beta)
   var
     beta_aes_key = deriveKey(AesKeyLabel, sBytes)
-    beta_iv = deriveKey(IvLabel, sBytes)
+    beta_iv = deriveIv(IvLabel, sBytes)
 
   # Decrypt one LIONESS layer of the payload. delta_key = KDF("payload_enc_key", s).
   var delta_key = sha256DomSepKdf(PayloadEncKeyLabel, sBytes)

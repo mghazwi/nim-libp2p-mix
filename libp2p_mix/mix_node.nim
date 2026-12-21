@@ -4,20 +4,21 @@
 import strformat, sequtils
 import libp2p/crypto/[secp, crypto]
 import libp2p/[multiaddress, peerid]
-import ./curve25519
+import ./[curve25519, mix_keys]
 
 type MixNodeInfo* = object
   peerId*: PeerId
   multiAddr*: MultiAddress
-  mixPubKey*: FieldElement
-  mixPrivKey*: FieldElement
+  mixPubKey*: MixPublicKey
+  mixPrivKey*: MixPrivateKey
   libp2pPubKey*: SkPublicKey
   libp2pPrivKey*: SkPrivateKey
 
 proc initMixNodeInfo*(
     peerId: PeerId,
     multiAddr: MultiAddress,
-    mixPubKey, mixPrivKey: FieldElement,
+    mixPubKey: MixPublicKey,
+    mixPrivKey: MixPrivateKey,
     libp2pPubKey: SkPublicKey,
     libp2pPrivKey: SkPrivateKey,
 ): MixNodeInfo =
@@ -32,7 +33,7 @@ proc initMixNodeInfo*(
 
 proc generateRandom*(T: typedesc[MixNodeInfo], port: int, rng: Rng): MixNodeInfo =
   let
-    (mixPrivKey, mixPubKey) = generateKeyPair().expect("Generate key pair error")
+    (mixPrivKey, mixPubKey) = generateMixKeyPair(rng).expect("Generate key pair error")
     keyPair = SkKeyPair.random(rng)
     pubKeyProto = PublicKey(scheme: Secp256k1, skkey: keyPair.pubkey)
 
@@ -56,14 +57,14 @@ proc generateRandomMany*(
 type MixPubInfo* = object
   peerId*: PeerId
   multiAddr*: MultiAddress
-  mixPubKey*: FieldElement
+  mixPubKey*: MixPublicKey
   libp2pPubKey*: SkPublicKey
 
 proc init*(
     T: typedesc[MixPubInfo],
     peerId: PeerId,
     multiAddr: MultiAddress,
-    mixPubKey: FieldElement,
+    mixPubKey: MixPublicKey,
     libp2pPubKey: SkPublicKey,
 ): T =
   T(
@@ -73,7 +74,7 @@ proc init*(
     libp2pPubKey: libp2pPubKey,
   )
 
-proc get*(info: MixPubInfo): (PeerId, MultiAddress, FieldElement, SkPublicKey) =
+proc get*(info: MixPubInfo): (PeerId, MultiAddress, MixPublicKey, SkPublicKey) =
   (info.peerId, info.multiAddr, info.mixPubKey, info.libp2pPubKey)
 
 proc toMixPubInfo*(info: MixNodeInfo): MixPubInfo =

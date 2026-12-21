@@ -73,17 +73,18 @@ suite "lioness_known_answer_vectors":
   # command is in the comment above its `check`.
 
   test "aes_ctr_stream_kat":
-    # key = 00..1f (32B) -> k_aes = 00..0f, IV = 10..1f; data = 00..2f (48B).
-    # Expected value reproduced with openssl AES-128-CTR:
+    # key = 00..1f (32B, the AES-256 key), IV = zero; data = 00..2f (48B).
+    # Expected value reproduced with openssl AES-256-CTR:
     #   python3 -c "import sys; sys.stdout.buffer.write(bytes(range(48)))" |
-    #   openssl enc -aes-128-ctr -K 000102030405060708090a0b0c0d0e0f \
-    #     -iv 101112131415161718191a1b1c1d1e1f | xxd -p
+    #   openssl enc -aes-256-ctr \
+    #     -K 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f \
+    #     -iv 00000000000000000000000000000000 | od -An -tx1
     var data = seqBytes(48)
     aesCtrStream(seqBytes(32), data)
     check data ==
       fromHex(
-        "07ffed77e5d005699807e41a82999c9c82d3d717cc1994155e60677997e4c017" &
-          "ea001a4411c0de8c4dbfa0078df81355"
+        "f29102b52e4c99d7a1fa9061d123798fe04c64bd5eac89f2beef812a54df2822" &
+          "2e9d97fd9109a59a2081831e3401bfb6"
       )
 
   test "sha256_keyed_hash_kat":
