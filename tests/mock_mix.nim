@@ -4,7 +4,7 @@
 {.used.}
 
 import chronos, results, sets, sequtils
-import libp2p/[crypto/curve25519, peerid, peerstore, switch, stream/lpstream]
+import libp2p/[peerid, peerstore, switch, stream/lpstream]
 import libp2p_mix
 import libp2p_mix/mix_protocol
 import libp2p_mix/pool

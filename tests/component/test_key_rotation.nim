@@ -6,7 +6,7 @@
 import chronos, results, sequtils
 import libp2p/[protocols/ping, switch]
 import libp2p_mix
-import libp2p_mix/[curve25519, delay_strategy, key_rotation, mix_protocol, surb_store]
+import libp2p_mix/[delay_strategy, key_rotation, mix_protocol, surb_store]
 
 import ../tools/[lifecycle, unittest, crypto]
 import ../utils

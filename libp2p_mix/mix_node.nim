@@ -4,7 +4,7 @@
 import strformat, sequtils
 import libp2p/crypto/[secp, crypto]
 import libp2p/[multiaddress, peerid]
-import ./[curve25519, mix_keys]
+import ./mix_keys
 
 type MixNodeInfo* = object
   peerId*: PeerId

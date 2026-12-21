@@ -5,7 +5,7 @@ import chronicles, chronos, sequtils, results, sets
 import std/[strformat, tables], metrics
 import
   ./[
-    curve25519, mix_keys, delay, padding, mix_message, mix_node, sphinx, serialization,
+    mix_keys, delay, padding, mix_message, mix_node, sphinx, serialization,
     tag_manager, mix_metrics, exit_layer, multiaddr, exit_connection, spam_protection,
     delay_strategy, pool, cover_traffic, surb_store, key_rotation,
   ]
