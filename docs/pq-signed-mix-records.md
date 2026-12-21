@@ -489,9 +489,6 @@ record format with the signature and key swapped.)
   `HybridPrivateKey.clear`; copies the C library makes on its stack are zeroed
   by the library as far as it documents, not verified here. No side-channel
   review of the C backend was done.
-- The component tests were run for the default build only. With
-  `-d:mixSig=mldsa87` the unit tests and the record benchmark were run, not
-  the component tests.
 
 ## Tests
 
@@ -503,6 +500,11 @@ record format with the signature and key swapped.)
 | `tests/test_multiaddr.nim` (added cases) | other PeerId forms, relay combinations, capacity, malformed lengths |
 | `tests/component/test_signed_records.nim` | ten nodes that require signed records exchange encoded records and route a message; SURB reply; unsigned keys give no path; rotating nodes publish a record per key and messages keep flowing after rotation |
 
+Unit and component suites were run for both `-d:mixSig=mldsa65` (default) and
+`-d:mixSig=mldsa87`.
+
 The component tests bind fixed local ports (4242 and up). When several
 checkouts run them on one machine at the same time they fail by colliding;
-run them one at a time or in separate network namespaces.
+run them one at a time, or each in its own network namespace:
+`unshare -n python3 tests/tools/netns_run.py <test binary>` (the helper brings
+the loopback interface up, then runs the binary).
