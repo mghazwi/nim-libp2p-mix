@@ -247,6 +247,22 @@ client that learns the whole membership downloads 38 times more key material
 with X-Wing than with X25519, again at every rotation. A node's private state
 grows from 32 bytes to 2.4 to 3.2 KB per held key, which is negligible.
 
+## Building and testing
+
+```
+pq.sh unit  [-d:mixKem=xwing|mlkem768|mlkem1024|mlkem1024x25519|x25519]
+pq.sh comp  [same]
+pq.sh bench [same]
+  -d:mixMessageSize=3968   classical message size (forward-only with a PQ KEM at r=5)
+  -d:mixSurbCapacity=4     size the message for 4 SURBs (runs the multi-SURB tests)
+  -d:mixMaxHops=3          header padded for 3 hops instead of 5
+```
+
+The component tests start nodes on fixed TCP ports (4242 and up). Two
+component runs on one host at the same time dial each other's nodes and fail
+with dial errors and timeouts; run them one at a time or each in its own
+network namespace.
+
 ## Deviations from the source design
 
 - **Katzenpost's header** has more fields (additional data with a version, typed
@@ -277,7 +293,7 @@ Differences from NIKE Sphinx that I can identify. None of this is a proof.
 
 1. **No published proof for this format.** The Sphinx proof (and its 2023/24
    repairs) is for the NIKE construction and relies on a Diffie-Hellman
-   assumption. The abstract of eprint 2023/1960 claims no security proof for
+   assumption. The abstract of eprint 2023/1960 does not claim a security proof for
    KEM Sphinx. The argument one would make is: an IND-CCA KEM gives each hop an
    independent secret, and the rest is the symmetric Sphinx machinery. That
    argument has not been written down and checked for this layout (in
@@ -347,8 +363,53 @@ Differences from NIKE Sphinx that I can identify. None of this is a proof.
 
 ## Benchmarks
 
-See `/home/user/work/results/kem-sphinx-*.json` and the report. Summary table
-at the end of this file.
+`benchmarks/bench_packet.nim`, release build, 1000 iterations, medians in
+microseconds on one core, `L = 3`, `r = 5`. Raw JSON:
+`/home/user/work/results/kem-sphinx-<kem>.json` (default message size) and
+`kem-sphinx-<kem>-msg3968.json` (forward-only for the post-quantum KEMs).
+`base` is the classical format on `pq/base` measured on the same machine.
+
+At the classical message size (3968 bytes), forward only:
+
+| variant | header | packet | wrap | intermediate hop | exit hop | KEM encaps / decaps |
+|---|---|---|---|---|---|---|
+| base (X25519 NIKE) | 624 | 4608 | 1265 | 371 | 312 | n/a |
+| x25519 | 752 | 4736 | 1149 | 327 | 324 | 115 / 57 |
+| mlkem768 | 6032 | 10016 | 1357 | 487 | 475 | 31 / 33 |
+| xwing | 6192 | 10176 | 1714 | 544 | 526 | 149 / 93 |
+| mlkem1024 | 8432 | 12416 | 1586 | 572 | 551 | 48 / 49 |
+| mlkem1024x25519 | 8592 | 12576 | 1981 | 644 | 625 | 167 / 109 |
+
+At the default message size (one SURB fits):
+
+| variant | message | packet | wrap | intermediate hop | exit hop | SURB create | SURB use | SURB recover |
+|---|---|---|---|---|---|---|---|---|
+| base | 3968 | 4608 | 1265 | 371 | 312 | 606 | 233 | 919 |
+| x25519 | 3968 | 4736 | 1140 | 323 | 321 | 445 | 231 | 901 |
+| mlkem768 | 8192 | 14240 | 2105 | 741 | 726 | 655 | 503 | 1919 |
+| xwing | 8192 | 14400 | 2452 | 795 | 783 | 1014 | 494 | 1904 |
+| mlkem1024 | 10240 | 18688 | 2699 | 945 | 928 | 885 | 621 | 2380 |
+| mlkem1024x25519 | 10240 | 18848 | 3091 | 1024 | 1004 | 1286 | 628 | 2391 |
+
+With `-d:mixMaxHops=3` (X-Wing): header 3728, SURB 3854. At 3968 the packet is
+7712 bytes, wrap 1453, hop 464, and one SURB fits with 111 bytes to spare. At
+the automatic message size (6144) the packet is 9888 bytes, wrap 1834, hop 593.
+
+What the numbers say:
+
+- The public-key work per hop went down, as the source design promises: one
+  decapsulation (33 to 109 us) instead of two X25519 multiplications (about
+  115 us). The `x25519` row shows the format alone: a hop is 12% faster than
+  base because the blinding multiplication is gone.
+- The hop is still slower overall with a post-quantum KEM (1.3 to 1.7 times
+  base at the same message size), because the header it has to decrypt and
+  MAC is ten times larger and this library's AES and SHA-256 (nimcrypto, no
+  hardware acceleration) cost more than the KEM. The "twice as fast as Sphinx"
+  claim of the source paper does not carry over to this code base. With
+  hardware AES/SHA the picture would move towards the KEM numbers.
+- At the default message size the hop costs 2.0 to 2.8 times base, most of it
+  LIONESS over a payload that is 2 to 2.6 times larger.
+- Mix key generation is 29 to 103 us, once per rotation.
 
 ## What is unfinished or not done
 
@@ -359,5 +420,10 @@ at the end of this file.
 - The transport and record-signing layers are not post-quantum (note 11).
 - `docs/post-quantum.md` asks for `MessageSize` 3968; this branch defaults to a
   larger message for the reasons above and provides 3968 as a build option.
-- Component tests were run for some KEM variants only (see the report).
+- Component tests were not run for the forward-only 3968-byte configuration
+  with a post-quantum KEM at `r = 5`: most of them use a reply and so cannot
+  work there. The unit tests pass in that configuration (two tests that send
+  with a SURB are compiled out).
+- The symmetric header processing was not optimised for the larger header
+  (several whole-header copies per hop).
 - Interoperability with Katzenpost is not a goal and does not exist.

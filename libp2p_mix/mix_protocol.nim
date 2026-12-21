@@ -959,6 +959,10 @@ proc handleMixNodeConnection(
     mixProto.spawnMixMessage(conn.peerId, receivedBytes, metadataBytes)
 
 proc payloadCapacity(codec: string, envelopeSize: int): Result[int, string] =
+  # With the classical 3968-byte message a codec this long never fits anyway.
+  # A larger message could hold it, but its length prefix cannot encode it.
+  if codec.len > MaxCodecLen:
+    return err("cannot encode messages for this codec: codec is too long")
   let capacity = DataSize - serializedLen(codec, 0) - envelopeSize
   if capacity < 0:
     return err("cannot encode messages for this codec")

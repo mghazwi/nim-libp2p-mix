@@ -14,6 +14,9 @@ proc init*(T: typedesc[MixMessage], message: openArray[byte], codec: string): T 
 proc init*(T: typedesc[MixMessage], message: sink seq[byte], codec: string): T =
   return T(message: move(message), codec: codec)
 
+const MaxCodecLen* = 16_383
+  ## The codec length is written as a LEB128 varint of at most two bytes.
+
 proc serializedLen*(codec: string, messageLen: int): int =
   ## The length of a serialized `MixMessage` with `codec` and a message of
   ## `messageLen` bytes.

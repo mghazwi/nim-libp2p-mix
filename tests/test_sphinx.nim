@@ -112,11 +112,15 @@ suite "Sphinx Tests":
 
         let padding = exitPadding(packet, privateKeys[^1])
         check padding[0 ..< k] == newSeq[byte](k)
-        let unused = padding[k .. ^1]
-        check unused != newSeq[byte](unused.len)
-        if sample > 0:
-          check unused != previous
-        previous = unused
+        # With -d:mixMaxHops equal to the path length there is no room left
+        # for padding after the marker.
+        check padding.len == (r - PathLength) * RoutingBlockSize + k
+        when PathLength < r:
+          let unused = padding[k .. ^1]
+          check unused != newSeq[byte](unused.len)
+          if sample > 0:
+            check unused != previous
+          previous = unused
         let terminal = processSphinxPacket(packet, privateKeys[^1], tm).get()
         check terminal.status == (if isReply: Reply else: Exit)
 
