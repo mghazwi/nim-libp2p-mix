@@ -8,7 +8,8 @@
 ## providing a clean interface for the mix protocol to interact with mix node data.
 
 import std/[sequtils, tables]
-import chronos, results
+import chronos, chronicles, results
+import nimcrypto/sha2
 import libp2p/peerstore
 import libp2p/peerid
 import libp2p/multiaddress
@@ -16,10 +17,15 @@ import libp2p/peeraddrpolicy
 import libp2p/wire
 import libp2p/crypto/crypto
 import libp2p/crypto/curve25519
-import ./[mix_keys, mix_node]
+import ./[mix_keys, mix_node, mix_record]
+import ./pq/hybrid_sig
 import ./multiaddr as mix_multiaddr
 
 export mix_node.MixPubInfo
+export mix_record.SignedMixRecord, mix_record.MixRecordError
+
+logScope:
+  topics = "mix_pool"
 
 type MixPubKeyBook* = ref object of PeerBook[MixPublicKey]
   ## Tracks Curve25519 mix public keys per peer. Defined here so the mix
@@ -55,6 +61,22 @@ const publicHopAddressPolicy* = proc(maddr: MultiAddress): bool {.gcsafe, raises
     return false
   host.isGlobal()
 
+type
+  SigKeyPin* = MDigest[256]
+    ## SHA-256 of a peer's ML-DSA public key: what the pool remembers of the
+    ## key it first accepted for the peer.
+
+  SignedEntry = object ## What the pool keeps of the signed record in use for a peer.
+    mixPubKey: MixPublicKey
+    expiresAt: Moment ## The record's not-after on this node's monotonic clock
+
+  SeqState = object
+    seqNo: uint64
+    digest: MDigest[256] ## SHA-256 of the encoded record with that number
+
+func pinOf*(key: PqSigPublicKey): SigKeyPin =
+  sha256.digest(key)
+
 type MixNodePool* = ref object
   ## Manages mix node public information through the peerStore.
   ## This abstraction allows the mix protocol to interact with mix node data
@@ -69,12 +91,21 @@ type MixNodePool* = ref object
     ## address that the previous node on a path dials.
   maxRecordAge: Opt[Duration]
   obtainedAt: Table[PeerId, Moment] ## When each MixPubKeyBook entry was last set
+  requireSignedRecords: bool
+    ## Only mix keys that arrived in a verified signed record are used.
+  signedEntries: Table[PeerId, SignedEntry]
+  sigKeyPins: Table[PeerId, SigKeyPin]
+    ## Kept when a node is removed, so that a pin outlives pool membership.
+  seqStates: Table[PeerId, SeqState] ## Highest record accepted per peer; kept likewise
+  recordClockSkew: uint64
 
 proc new*(
     T: typedesc[MixNodePool],
     peerStore: PeerStore,
     hopAddressPolicy: PeerAddressPolicy = defaultAddressPolicy,
     maxRecordAge: Opt[Duration] = Opt.none(Duration),
+    requireSignedRecords: bool = false,
+    recordClockSkew: uint64 = DefaultRecordClockSkew,
 ): T {.raises: [].} =
   ## Create a new MixNodePool instance backed by the given peerStore.
   ## A nil `hopAddressPolicy` is replaced by the default policy, which accepts any
@@ -83,9 +114,23 @@ proc new*(
   ## With maxRecordAge, a node is left out once its MixPubKeyBook entry was
   ## last set longer ago, until it is set again (Mix Key Rotation spec §5).
   ## Entries already in the book count as never set.
+  ##
+  ## With requireSignedRecords, the pool only uses a mix key that came in a
+  ## signed record accepted by `addSigned` and still inside its validity
+  ## window: `add` of an unsigned `MixPubInfo` is refused, and a key written
+  ## straight into the peer store's MixPubKeyBook is ignored. Without it
+  ## (the default) unsigned and signed entries coexist, except that an
+  ## unsigned entry cannot replace the mix key of a peer whose signing key is
+  ## pinned.
   let policy = if hopAddressPolicy.isNil(): defaultAddressPolicy else: hopAddressPolicy
   let pool =
-    T(peerStore: peerStore, hopAddressPolicy: policy, maxRecordAge: maxRecordAge)
+    T(
+      peerStore: peerStore,
+      hopAddressPolicy: policy,
+      maxRecordAge: maxRecordAge,
+      requireSignedRecords: requireSignedRecords,
+      recordClockSkew: recordClockSkew,
+    )
   if maxRecordAge.isSome:
     peerStore[MixPubKeyBook].addHandler(
       proc(peerId: PeerId) {.gcsafe, raises: [].} =
@@ -98,12 +143,15 @@ proc new*(
 
 proc staleAt*(pool: MixNodePool, peerId: PeerId): Opt[Moment] {.raises: [].} =
   ## When the node's entry becomes too old, or none without maxRecordAge or an
-  ## entry set since the pool was created.
-  let maxAge = pool.maxRecordAge.valueOr:
-    return Opt.none(Moment)
-  pool.obtainedAt.withValue(peerId, obtainedAt):
-    return Opt.some(obtainedAt[] + maxAge)
-  Opt.none(Moment)
+  ## entry set since the pool was created. For a node added from a signed
+  ## record this is also no later than the record's not-after.
+  var res = Opt.none(Moment)
+  if pool.maxRecordAge.isSome:
+    pool.obtainedAt.withValue(peerId, obtainedAt):
+      res = Opt.some(obtainedAt[] + pool.maxRecordAge.get())
+  pool.signedEntries.withValue(peerId, entry):
+    res = Opt.some(min(entry.expiresAt, res.get(entry.expiresAt)))
+  res
 
 proc staleAt*(
     pool: MixNodePool, peerIds: openArray[PeerId]
@@ -117,19 +165,38 @@ proc staleAt*(
     first = Opt.some(min(staleAt, first.get(staleAt)))
   first
 
+func requiresSignedRecords*(pool: MixNodePool): bool {.raises: [].} =
+  pool.requireSignedRecords
+
+proc hasSignedKey(
+    pool: MixNodePool, peerId: PeerId, mixPubKey: MixPublicKey
+): bool {.raises: [].} =
+  ## Whether `mixPubKey` is the key of the signed record in use for `peerId`.
+  pool.signedEntries.withValue(peerId, entry):
+    return entry.mixPubKey == mixPubKey
+  false
+
 proc isFresh(pool: MixNodePool, peerId: PeerId, now: Moment): bool {.raises: [].} =
+  var signed = false
+  pool.signedEntries.withValue(peerId, entry):
+    signed = true
+    if now > entry.expiresAt:
+      return false
+  if pool.requireSignedRecords and
+      not (signed and pool.hasSignedKey(peerId, pool.peerStore[MixPubKeyBook][peerId])):
+    # No signed record, or the book entry is not the one the record gave.
+    return false
   if pool.maxRecordAge.isNone:
     return true
-  let staleAt = pool.staleAt(peerId).valueOr:
-    return false
-  now <= staleAt
+  pool.obtainedAt.withValue(peerId, obtainedAt):
+    return now <= obtainedAt[] + pool.maxRecordAge.get()
+  false
 
-proc add*(pool: MixNodePool, info: MixPubInfo) =
-  ## Add a mix node to the pool.
-  ## MixPubKeyBook entry is always updated.
-  ## Address is added to AddressBook if not already present.
-  ## KeyBook is only set if not already present (to avoid overwriting
-  ## keys set by the Identify protocol).
+func checksEveryEntry(pool: MixNodePool): bool {.raises: [].} =
+  ## Whether listing the pool has to look at each entry's freshness.
+  pool.maxRecordAge.isSome or pool.requireSignedRecords or pool.signedEntries.len > 0
+
+proc store(pool: MixNodePool, info: MixPubInfo) =
   pool.peerStore[MixPubKeyBook][info.peerId] = info.mixPubKey
 
   # Add address if not already present.
@@ -147,6 +214,138 @@ proc add*(pool: MixNodePool, info: MixPubInfo) =
     pool.peerStore[KeyBook][info.peerId] =
       PublicKey(scheme: Secp256k1, skkey: info.libp2pPubKey)
 
+proc tryAdd*(pool: MixNodePool, info: MixPubInfo): Result[void, MixRecordError] =
+  ## Add a mix node from unsigned information.
+  ## MixPubKeyBook entry is always updated.
+  ## Address is added to AddressBook if not already present.
+  ## KeyBook is only set if not already present (to avoid overwriting
+  ## keys set by the Identify protocol).
+  ##
+  ## Refused when the pool requires signed records, and when the peer's
+  ## signing key is pinned and `info` would change its mix key: once a peer is
+  ## known to sign its records, nothing unsigned replaces its key.
+  if pool.requireSignedRecords:
+    return err(RecordUnsignedRefused)
+  if info.peerId in pool.sigKeyPins and not pool.hasSignedKey(info.peerId, info.mixPubKey):
+    return err(RecordUnsignedRefused)
+  if not pool.hasSignedKey(info.peerId, info.mixPubKey):
+    # The entry is no longer the signed one, so the signed record's expiry
+    # no longer describes it.
+    pool.signedEntries.del(info.peerId)
+  pool.store(info)
+  ok()
+
+proc add*(pool: MixNodePool, info: MixPubInfo) =
+  ## `tryAdd`, for callers that do not look at the outcome. A refusal is logged.
+  let res = pool.tryAdd(info)
+  if res.isErr:
+    warn "Unsigned mix key not added", peerId = info.peerId, reason = $res.error
+
+func toDuration(seconds: uint64): Duration =
+  ## Saturates far below the range of Moment, so adding it to now is safe.
+  const cap = 100'u64 * 365 * 24 * 3600
+  chronos.seconds(int64(min(seconds, cap)))
+
+proc addSigned*(
+    pool: MixNodePool,
+    signed: SignedMixRecord,
+    now: uint64 = unixNow(),
+    allowSigKeyChange: bool = false,
+): Result[void, MixRecordError] =
+  ## Add or update a mix node from a signed record. `now` is in Unix seconds.
+  ## The record is accepted only if
+  ## - it is inside its validity window,
+  ## - its ML-DSA key is the one pinned for the peer, when one is pinned
+  ##   (the first accepted record pins it; `allowSigKeyChange` replaces the pin),
+  ## - its sequence number is not below the highest accepted for the peer, and
+  ##   a record with the same number is the same record,
+  ## - its PeerId is derived from its secp256k1 key, and both the secp256k1 and
+  ##   the ML-DSA signature verify,
+  ## - it has an address the mix protocol can encode as a hop address.
+  ## Nothing is stored unless every check passes.
+  ?signed.record.checkWindow(now, pool.recordClockSkew)
+
+  let peerId = signed.record.peerId
+  let pin = pinOf(signed.record.sigKey.pq)
+  if not allowSigKeyChange:
+    pool.sigKeyPins.withValue(peerId, pinned):
+      if pinned[] != pin:
+        return err(RecordSigKeyMismatch)
+
+  let encoded = signed.encode().valueOr:
+    return err(RecordMalformed)
+  let digest = sha256.digest(encoded)
+  var repeated = false
+  pool.seqStates.withValue(peerId, state):
+    if signed.record.seqNo < state.seqNo:
+      return err(RecordRollback)
+    if signed.record.seqNo == state.seqNo:
+      if state.digest != digest:
+        return err(RecordSeqConflict)
+      repeated = true
+
+  # The expensive check last, so that a stale or mispinned record costs little.
+  ?signed.verifySignature()
+
+  var usable = false
+  for ma in signed.record.addrs:
+    if mix_multiaddr.multiAddrToBytes(peerId, ma).isOk:
+      usable = true
+      break
+  if not usable:
+    return err(RecordNoHopAddress)
+
+  pool.sigKeyPins[peerId] = pin
+  pool.seqStates[peerId] = SeqState(seqNo: signed.record.seqNo, digest: digest)
+  pool.signedEntries[peerId] = SignedEntry(
+    mixPubKey: signed.record.mixPubKey,
+    expiresAt: Moment.now() + toDuration(signed.record.notAfter - now),
+  )
+  if repeated and pool.peerStore[MixPubKeyBook][peerId] == signed.record.mixPubKey:
+    # The same record again: nothing new was learned, so the entry's age (which
+    # tracks how recently the key was obtained) is left alone.
+    return ok()
+  for ma in signed.record.addrs:
+    pool.store(
+      MixPubInfo.init(
+        peerId, ma, signed.record.mixPubKey, signed.record.sigKey.classical
+      )
+    )
+  ok()
+
+proc addSigned*(
+    pool: MixNodePool, encoded: openArray[byte], now: uint64 = unixNow()
+): Result[void, MixRecordError] =
+  ## Parse then add a record as received from the network.
+  let signed = SignedMixRecord.decode(encoded).valueOr:
+    debug "Malformed mix record", reason = error
+    return err(RecordMalformed)
+  pool.addSigned(signed, now)
+
+proc sigKeyPin*(pool: MixNodePool, peerId: PeerId): Opt[SigKeyPin] {.raises: [].} =
+  ## The pin for the peer's ML-DSA key, if any.
+  pool.sigKeyPins.withValue(peerId, pin):
+    return Opt.some(pin[])
+  Opt.none(SigKeyPin)
+
+proc pinSigKey*(pool: MixNodePool, peerId: PeerId, pin: SigKeyPin) {.raises: [].} =
+  ## Pin a peer's ML-DSA key before any record from it is seen, from a source
+  ## the application trusts (a bootstrap list, a signed directory, an
+  ## out-of-band exchange). This is what protects the first contact.
+  pool.sigKeyPins[peerId] = pin
+
+proc pinSigKey*(
+    pool: MixNodePool, peerId: PeerId, key: PqSigPublicKey
+) {.raises: [].} =
+  pool.pinSigKey(peerId, pinOf(key))
+
+proc unpinSigKey*(pool: MixNodePool, peerId: PeerId) {.raises: [].} =
+  ## Forget the pin and the sequence number for a peer, so that its next record
+  ## is treated as a first contact. The peer's current entry stays until it
+  ## expires or is removed.
+  pool.sigKeyPins.del(peerId)
+  pool.seqStates.del(peerId)
+
 proc add*(pool: MixNodePool, infos: seq[MixPubInfo]) =
   ## Add multiple mix nodes to the pool.
   for info in infos:
@@ -154,6 +353,9 @@ proc add*(pool: MixNodePool, infos: seq[MixPubInfo]) =
 
 proc remove*(pool: MixNodePool, peerId: PeerId): bool =
   ## Remove a mix node from the pool. Returns true if the node was present.
+  ## Its signing key pin and highest sequence number are kept, so that
+  ## removing a node does not let an old or re-keyed record back in.
+  pool.signedEntries.del(peerId)
   pool.peerStore[MixPubKeyBook].del(peerId)
   # Preserve AddressBook/KeyBook entries used by other protocols.
 
@@ -181,6 +383,11 @@ proc getHop*(
     not pool.isFresh(info.peerId, now) or
     pool.peerStore[MixPubKeyBook][info.peerId] != info.mixPubKey
   ):
+    return Opt.none(MixHop)
+  # When signed records are required, an explicit destination must name the
+  # key of a signed record that is still valid.
+  if pool.requireSignedRecords and
+      not (pool.isFresh(info.peerId, now) and pool.hasSignedKey(info.peerId, info.mixPubKey)):
     return Opt.none(MixHop)
   let addrBytes = pool.hopAddressBytes(info.peerId, info.multiAddr).valueOr:
     return Opt.none(MixHop)
@@ -250,7 +457,7 @@ proc peerIds*(
     pool: MixNodePool, now: Moment = Moment.now()
 ): seq[PeerId] {.raises: [].} =
   ## Get all peer IDs in the mix node pool, leaving out entries that are too old.
-  if pool.maxRecordAge.isNone:
+  if not pool.checksEveryEntry():
     return pool.peerStore[MixPubKeyBook].book.keys.toSeq()
   var peerIds: seq[PeerId]
   for peerId in pool.peerStore[MixPubKeyBook].book.keys:
@@ -261,7 +468,7 @@ proc peerIds*(
 proc len*(pool: MixNodePool, now: Moment = Moment.now()): int {.raises: [].} =
   ## Get the number of mix nodes in the pool, leaving out entries that are too
   ## old.
-  if pool.maxRecordAge.isNone:
+  if not pool.checksEveryEntry():
     return pool.peerStore[MixPubKeyBook].len
   var count = 0
   for peerId in pool.peerStore[MixPubKeyBook].book.keys:

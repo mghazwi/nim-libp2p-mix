@@ -19,3 +19,15 @@ Only the C backend in its `mlkem/` directory is built.
   caller (a Nim `Rng`).
 - `mlkem_native_all.c` builds ML-KEM-768 and ML-KEM-1024 as one compilation
   unit.
+
+## mldsa-native (`vendor/mldsa-native`, `pq/signed-mix-records` only)
+
+https://github.com/pq-code-package/mldsa-native at commit
+`8f9223df5fc1c5aabd5fbba524b23c36c16eaaf9`. Licence: Apache-2.0 OR ISC OR MIT.
+Only the C backend in its `mldsa/` directory is built.
+
+- `mix_mldsa_config.h` is upstream's default config with four changes:
+  `MLD_CONFIG_MULTILEVEL_BUILD`, `MLD_CONFIG_NAMESPACE_PREFIX mldsa`,
+  `MLD_CONFIG_INTERNAL_API_QUALIFIER static` and `MLD_CONFIG_NO_RANDOMIZED_API`
+  (randomness always comes from the caller).
+- `mldsa_native_all.c` builds ML-DSA-65 and ML-DSA-87 as one compilation unit.

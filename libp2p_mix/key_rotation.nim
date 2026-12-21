@@ -91,6 +91,27 @@ func rotationInterval*(config: KeyRotationConfig): Duration =
 func graceWindow*(config: KeyRotationConfig): Duration =
   config.graceWindow
 
+func replacedRecordLifetime*(config: KeyRotationConfig): Duration =
+  config.replacedRecordLifetime
+
+func maxTransit*(config: KeyRotationConfig): Duration =
+  config.maxTransit
+
+func recordLifetime*(config: KeyRotationConfig): Duration =
+  ## Validity window to sign into the record of a key, counted from when the
+  ## key is generated: 2 * rotationInterval + replacedRecordLifetime.
+  ##
+  ## The key is current for one rotationInterval. Its record can still be
+  ## obtained for replacedRecordLifetime after that, and a node that obtains it
+  ## then uses it for up to another rotationInterval (the pool's maxRecordAge)
+  ## before fetching again. So this is the last moment at which the unsigned
+  ## rules could still build a packet for the key; signing it into the record
+  ## makes the bound hold whatever the discovery system does. The node accepts
+  ## the key for longer: `acceptanceWindow` exceeds this by more than
+  ## 2 * maxTransit (the constraint `init` checks), so a packet or SURB built
+  ## in the record's last second still arrives while the key is accepted.
+  2 * config.rotationInterval + config.replacedRecordLifetime
+
 func acceptanceWindow*(config: KeyRotationConfig): Duration =
   ## How long each key is accepted (Mix Key Rotation spec §3.4).
   config.rotationInterval + config.graceWindow

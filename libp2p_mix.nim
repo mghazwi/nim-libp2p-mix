@@ -4,7 +4,7 @@
 import
   ./libp2p_mix/[
     mix_protocol, mix_node, entry_connection, exit_layer, spam_protection,
-    delay_strategy, pool, key_rotation, mix_keys,
+    delay_strategy, pool, key_rotation, mix_keys, mix_record,
   ]
 import libp2p/stream/connection
 import chronos
@@ -80,6 +80,14 @@ export mix_node
 
 export MixNodePool, nodePool, publicHopAddressPolicy
 export add
+
+# Signed mix key records
+export mix_record
+export tryAdd, addSigned, pinSigKey, unpinSigKey, sigKeyPin, pinOf, SigKeyPin
+export requiresSignedRecords
+export localSignedMixRecord, onSignedMixRecord, signedRecordKeyHandler
+export signedRecordLifetime, SignedMixRecordHandler, DefaultStaticRecordLifetime
+export recordLifetime
 export remove
 export peerIds
 

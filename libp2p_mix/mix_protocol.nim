@@ -7,7 +7,7 @@ import
   ./[
     curve25519, mix_keys, delay, padding, mix_message, mix_node, sphinx, serialization,
     tag_manager, mix_metrics, exit_layer, multiaddr, exit_connection, spam_protection,
-    delay_strategy, pool, cover_traffic, surb_store, key_rotation,
+    delay_strategy, pool, cover_traffic, surb_store, key_rotation, mix_record,
   ]
 import libp2p/protocols/protocol
 import libp2p/stream/[connection, lpstream]
@@ -17,6 +17,7 @@ import nimcrypto/utils # burnMem
 import libp2p/utils/heartbeat
 
 export pool
+export mix_record
 export SurbStore, SurbSession
 
 when defined(enable_mix_benchmarks):
@@ -201,6 +202,87 @@ proc localMixPubInfo*(
   var info = mixProto.mixNodeInfo.toMixPubInfo()
   info.mixPubKey = ?mixProto.ownMixPubKey()
   ok(info)
+
+const DefaultStaticRecordLifetime* = chronos.hours(24)
+  ## Validity window of a signed record for a node that does not rotate its
+  ## mix key.
+
+func signedRecordLifetime*(mixProto: MixProtocol): Duration {.raises: [].} =
+  ## How long a signed record for this node's current mix key is valid: the
+  ## key ring's `recordLifetime`, or `DefaultStaticRecordLifetime` without one.
+  let ring = mixProto.keyRing.valueOr:
+    return DefaultStaticRecordLifetime
+  ring.config.recordLifetime
+
+proc signMixRecord(
+    mixProto: MixProtocol,
+    signer: MixRecordSigner,
+    mixPubKey: MixPublicKey,
+    lifetime: Duration,
+    now: uint64,
+): Result[SignedMixRecord, string] {.raises: [].} =
+  if signer.isNil:
+    return err("signer must not be nil")
+  if signer.peerId != mixProto.mixNodeInfo.peerId:
+    return err("signer's secp256k1 key is not this node's identity key")
+  if lifetime < chronos.seconds(1):
+    return err("record lifetime must be at least one second")
+  signer.signRecord(
+    mixPubKey, [mixProto.mixNodeInfo.multiAddr], uint64(lifetime.seconds), now
+  )
+
+proc localSignedMixRecord*(
+    mixProto: MixProtocol,
+    signer: MixRecordSigner,
+    now: uint64 = unixNow(),
+    lifetime: Opt[Duration] = Opt.none(Duration),
+): Result[SignedMixRecord, string] {.raises: [].} =
+  ## This node's record with its current mix key, signed now with the next
+  ## sequence number. `lifetime` defaults to `signedRecordLifetime`, which
+  ## assumes the key was generated just now; use `onSignedMixRecord` to sign
+  ## exactly when the key ring rotates. `now` is in Unix seconds.
+  mixProto.signMixRecord(
+    signer,
+    ?mixProto.ownMixPubKey(),
+    lifetime.valueOr(mixProto.signedRecordLifetime()),
+    now,
+  )
+
+type SignedMixRecordHandler* =
+  proc(record: SignedMixRecord) {.gcsafe, raises: [].}
+  ## Receives each new signed record of this node, to publish in place of the
+  ## previous one. It runs inside the key ring's update, so it should return
+  ## without blocking.
+
+proc signedRecordKeyHandler*(
+    mixProto: MixProtocol, signer: MixRecordSigner, publish: SignedMixRecordHandler
+): KeyHandler {.raises: [].} =
+  ## A key handler for `MixKeyRing.setKeyHandler` that signs a record for each
+  ## new current key and passes it to `publish`.
+  proc(publicKey: MixPublicKey) {.gcsafe, raises: [].} =
+    let record = mixProto.signMixRecord(
+      signer, publicKey, mixProto.signedRecordLifetime(), unixNow()
+    ).valueOr:
+      error "Could not sign mix record", reason = error
+      return
+    publish(record)
+
+proc onSignedMixRecord*(
+    mixProto: MixProtocol, signer: MixRecordSigner, publish: SignedMixRecordHandler
+): Result[void, string] {.raises: [].} =
+  ## Have `publish` receive a signed record for this node's mix key: with a
+  ## key ring, one for the current key at once (if there is one) and one at
+  ## each rotation, by installing the ring's key handler; without a key ring,
+  ## one record for the fixed key.
+  if signer.isNil or publish.isNil:
+    return err("signer and publish must not be nil")
+  if signer.peerId != mixProto.mixNodeInfo.peerId:
+    return err("signer's secp256k1 key is not this node's identity key")
+  if mixProto.keyRing.isSome():
+    mixProto.keyRing.get().setKeyHandler(mixProto.signedRecordKeyHandler(signer, publish))
+  else:
+    publish(?mixProto.localSignedMixRecord(signer))
+  ok()
 
 proc setLocalMultiAddr*(
     mixProto: MixProtocol, multiAddr: MultiAddress
@@ -2016,6 +2098,7 @@ proc init*(
     hopAddressPolicy: PeerAddressPolicy = defaultAddressPolicy,
     keyRing: Opt[MixKeyRing] = Opt.none(MixKeyRing),
     coverConf: Opt[CoverConf] = Opt.none(CoverConf),
+    requireSignedRecords: bool = false,
 ) {.raises: [].} =
   ## Initialize a MixProtocol instance.
   ##
@@ -2037,6 +2120,9 @@ proc init*(
   ##
   ## Mix node public keys should be populated via the nodePool after
   ## initialization using `mixProto.nodePool.add(mixPubInfo)`.
+  ##
+  ## With `requireSignedRecords` the pool only uses mix keys from signed records
+  ## (`mixProto.nodePool.addSigned`), and refuses unsigned `add`.
   ##
   ## `hopAddressPolicy` decides which of a pool member's addresses Mix can use as
   ## its hop address. This node leaves a pool member off every path it builds
@@ -2100,7 +2186,9 @@ proc init*(
   mixProto.hopDrainTimeout = HopStreamDrainTimeout
   mixProto.switch = switch
   mixProto.rng = switch.rng
-  mixProto.relayPool = MixNodePool.new(switch.peerStore, hopAddressPolicy, maxRecordAge)
+  mixProto.relayPool = MixNodePool.new(
+    switch.peerStore, hopAddressPolicy, maxRecordAge, requireSignedRecords
+  )
   mixProto.tagManager = tagManager
   mixProto.keyRing = keyRing
   mixProto.surbStore = store
@@ -2179,6 +2267,7 @@ proc new*(
     hopAddressPolicy: PeerAddressPolicy = defaultAddressPolicy,
     keyRing: Opt[MixKeyRing] = Opt.none(MixKeyRing),
     coverConf: Opt[CoverConf] = Opt.none(CoverConf),
+    requireSignedRecords: bool = false,
 ): T {.raises: [].} =
   ## Create a new MixProtocol instance.
   ##
@@ -2191,6 +2280,6 @@ proc new*(
   let mixProto = new(T)
   mixProto.init(
     mixNodeInfo, switch, tagManager, spamProtection, delayStrategy, coverTraffic,
-    surbStore, hopBackoff, hopAddressPolicy, keyRing, coverConf,
+    surbStore, hopBackoff, hopAddressPolicy, keyRing, coverConf, requireSignedRecords,
   )
   mixProto

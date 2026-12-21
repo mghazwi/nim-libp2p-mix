@@ -7,7 +7,11 @@ import stew/endians2
 import libp2p/[multicodec, multiaddress, peerid]
 
 const
-  PeerIdByteLen = 39 # ed25519 and secp256k1 multihash length
+  PeerIdByteLen = 39 # secp256k1 identity-multihash PeerId length
+  PeerIdOffset = 7 # ip4 (4) + protocol (1) + port (2)
+  MultihashHeaderLen = 2
+    # A PeerId is a multihash: a code and a digest length, one byte each for
+    # every PeerId libp2p produces, then the digest.
   MinMultiAddrComponentLen = 2
   MaxMultiAddrComponentLen = 5 # quic + circuit relay
 
@@ -34,9 +38,23 @@ proc getBaseTransport*(
   except LPError as exc:
     err("Could not obtain base address: " & exc.msg)
 
+func wellFormedPeerId(peerId: PeerId): bool =
+  ## Whether the PeerId's own length byte gives its length, which is what lets
+  ## `bytesToMultiAddr` find where it ends.
+  peerId.data.len > MultihashHeaderLen and peerId.data[0] < 0x80 and
+    peerId.data[1] < 0x80 and peerId.data.len == MultihashHeaderLen + int(peerId.data[1])
+
 proc multiAddrToBytes*(
-    peerId: PeerId, multiAddr: MultiAddress
+    peerId: PeerId, multiAddr: MultiAddress, allowAnyPeerId: bool = false
 ): Result[seq[byte], string] {.raises: [].} =
+  ## Encodes a hop address into the `AddrSize` bytes of a Sphinx routing block:
+  ## ip4 (4), protocol (1), port (2), then one PeerId, or for a circuit relay
+  ## route the relay's PeerId followed by the node's, then zero padding.
+  ##
+  ## By default only 39-byte secp256k1 PeerIds are accepted. With
+  ## `allowAnyPeerId`, any PeerId is accepted that fits: each PeerId is written
+  ## at its own length, and the decoder reads that length from the PeerId's
+  ## multihash header. A 39-byte PeerId is encoded the same either way.
   var ma = multiAddr
   var res: seq[byte] = @[]
 
@@ -71,12 +89,18 @@ proc multiAddrToBytes*(
     let relayIdPart = ?ma.getPart(multiCodec("p2p")).mapErr(x => $x)
     let relayIdBytes = ?relayIdPart.protoArgument().mapErr(x => $x)
     let relayId = ?PeerId.init(relayIdBytes).mapErr(x => $x)
-    if relayId.data.len != PeerIdByteLen:
+    if allowAnyPeerId:
+      if not wellFormedPeerId(relayId):
+        return err("unsupported relay PeerId encoding")
+    elif relayId.data.len != PeerIdByteLen:
       return err("unsupported PeerId key type, only Secp256k1 keys are supported")
     res.add(relayId.data)
 
-  # PeerID (39 bytes)
-  if peerId.data.len != PeerIdByteLen:
+  # PeerID (39 bytes for a secp256k1 key)
+  if allowAnyPeerId:
+    if not wellFormedPeerId(peerId):
+      return err("unsupported PeerId encoding")
+  elif peerId.data.len != PeerIdByteLen:
     return err("Unsupported PeerId key type, only Secp256k1 keys are supported")
   res.add(peerId.data)
 
@@ -94,14 +118,33 @@ proc bytesToMultiAddr*(bytes: openArray[byte]): MaResult[(PeerId, MultiAddress)]
     protocol = if bytes[4] == 0: "tcp" else: "udp"
     quic = if bytes[4] == 1: "/quic-v1" else: ""
     port = uint16.fromBytesBE(bytes[5 .. 6])
+    # Each PeerId is as long as its multihash header says: 39 bytes for a
+    # secp256k1 key, 34 for a SHA-256 PeerId, and so on.
+    peerId1Len = MultihashHeaderLen + int(bytes[PeerIdOffset + 1])
+    peerId2Offset = PeerIdOffset + peerId1Len
+
+  if bytes[PeerIdOffset] >= 0x80 or bytes[PeerIdOffset + 1] >= 0x80 or
+      peerId1Len == MultihashHeaderLen or peerId2Offset > AddrSize:
+    return err("Invalid PeerId length in address")
+
+  let
     # peerId1 represents the circuit relay server addr if p2p-circuit addr, otherwise it's the node's actual peerId
-    peerId1Bytes = bytes[7 ..< 46]
-    peerId2Bytes = bytes[7 + PeerIdByteLen ..< 7 + (PeerIdByteLen * 2)]
+    peerId1Bytes = bytes[PeerIdOffset ..< peerId2Offset]
+    rest = bytes[peerId2Offset ..< AddrSize]
+    hasRelay = rest.anyIt(it != 0)
+    peerId2Len =
+      if hasRelay and rest.len >= MultihashHeaderLen and rest[0] < 0x80 and rest[1] < 0x80:
+        MultihashHeaderLen + int(rest[1])
+      else:
+        0
+  if hasRelay and (peerId2Len <= MultihashHeaderLen or peerId2Len > rest.len):
+    return err("Invalid PeerId length in address")
+  let peerId2Bytes = rest[0 ..< peerId2Len]
 
   let ma = ?MultiAddress.init("/ip4/" & ip & "/" & protocol & "/" & $port & quic)
 
   return
-    if peerId2Bytes != newSeq[byte](PeerIdByteLen):
+    if hasRelay:
       # Has circuit relay address
       let relayIdMa = ?MultiAddress.init(multiCodec("p2p"), peerId1Bytes)
       let p2pCircuitMa = ?MultiAddress.init(multiCodec("p2p-circuit"))
