@@ -1,15 +1,24 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 # Copyright (c) Status Research & Development GmbH
 
+## KEM Sphinx: the Sphinx packet format with the X25519 NIKE and its blinding
+## replaced by a KEM (Katzenpost, eprint 2023/1960). The sender encapsulates
+## to every hop's mix public key separately. The header starts with the
+## ciphertext for the hop that receives it, and each hop's routing block
+## carries the ciphertext for the next hop. See docs/pq-kem-sphinx.md.
+
 import results
 import stew/ctops
 import nimcrypto/utils # burnMem
-import ./[crypto, curve25519, delay, key_rotation, lioness, serialization, tag_manager]
+import
+  ./[crypto, delay, key_rotation, lioness, mix_keys, serialization, tag_manager]
+import ./pq/kem
 import libp2p/crypto/crypto
-from libp2p/crypto/curve25519 import random
 
-const PathLength* = 3 # Path length (L)
-const PaddingLength = (((t + 1) * (r - PathLength)) + 1) * k
+const PathLength* = 3 # Path length (L) the protocol builds; headers allow 1 .. r
+
+when PathLength > r:
+  {.error: "-d:mixMaxHops is smaller than the path length the protocol builds".}
 
 const
   # KDF domain-separation labels used in per-hop key derivation.
@@ -26,72 +35,45 @@ type ProcessingStatus* = enum
   ReplayCacheFull
   InvalidMAC
 
-proc computeAlpha(
-    publicKeys: openArray[FieldElement], rng: Rng
-): Result[(seq[byte], seq[seq[byte]]), string] =
-  ## Compute alpha, an ephemeral public value. Each mix node uses its private key and 
-  ## alpha to derive a shared session key for that hop. 
-  ## This session key is used to decrypt and process one layer of the packet.
-
+proc encapsulateToPath(
+    publicKeys: openArray[MixPublicKey], rng: Rng
+): Result[tuple[ciphertexts: seq[seq[byte]], secrets: seq[seq[byte]]], string] =
+  ## One independent KEM encapsulation per hop. `ciphertexts[i]` is what hop i
+  ## decapsulates with its mix private key to obtain `secrets[i]`, from which
+  ## all of that hop's keys derive. Nothing links the ciphertexts of a path to
+  ## each other, so there is nothing to blind from hop to hop.
   if publicKeys.len == 0:
     return err("No public keys provided")
+  if publicKeys.len > r:
+    return err("Path longer than the maximum of " & $r & " hops")
 
   var
-    s: seq[seq[byte]] = newSeq[seq[byte]](publicKeys.len)
-    alpha_0: seq[byte]
-    alpha: FieldElement
-    secret: FieldElement
-    blinders: seq[FieldElement] = @[]
-  # The blinders include the ephemeral scalar, so they are wiped too. The
-  # secrets in s are moved out on success and wiped on every early return.
+    ciphertexts = newSeq[seq[byte]](publicKeys.len)
+    s = newSeq[seq[byte]](publicKeys.len)
+  # The secrets are moved out on success and wiped on every early return.
   defer:
-    burnMem(secret)
-    for blinder in blinders.mitems:
-      burnMem(blinder)
     for hopSecret in s.mitems:
       burnMem(hopSecret)
 
-  var x = FieldElement.random(rng)
-
-  blinders.add(x)
-  burnMem(x)
-
   for i in 0 ..< publicKeys.len:
-    if publicKeys[i].len != FieldElementSize:
-      return err("Invalid public key size: " & $i)
+    # Fails for a public key that the KEM rejects (for ML-KEM, one that is not
+    # the canonical encoding of a key), such as a corrupt pool record.
+    var enc = kemEncaps(publicKeys[i], rng).valueOr:
+      return err("Invalid mix public key for hop " & $i & ": " & error)
+    ciphertexts[i] = @(enc.ciphertext)
+    s[i] = @(enc.sharedSecret)
+    burnMem(enc.sharedSecret)
 
-    # Compute alpha, shared secret, and blinder
-    var scalars = [blinders[i]]
-    defer:
-      burnMem(scalars)
-    if i == 0:
-      alpha = multiplyBasePointWithScalars(scalars).valueOr:
-        return err("Multiply base point with scalars error: " & error)
+  return ok((ciphertexts: ciphertexts, secrets: move(s)))
 
-      alpha_0 = fieldElementToBytes(alpha)
-    else:
-      alpha = multiplyPointWithScalars(alpha, scalars)
-
-    # TODO: Optimize point multiplication by multiplying scalars first
-    secret = multiplyPointWithScalars(publicKeys[i], blinders)
-    var
-      secretBytes = fieldElementToBytes(secret)
-      blinderInput = fieldElementToBytes(alpha) & secretBytes
-      blinderHash = sha256_hash(blinderInput)
-    defer:
-      burnMem(secretBytes)
-      burnMem(blinderInput)
-      burnMem(blinderHash)
-
-    var blinder = bytesToFieldElement(blinderHash).valueOr:
-      return err("Error in bytes to field element conversion: " & error)
-
-    blinders.add(blinder)
-    burnMem(blinder)
-
-    s[i] = secretBytes
-
-  return ok((alpha_0, move(s)))
+proc checkPathInputs(
+    pathLen: int, delay: openArray[Delay], hops: openArray[Hop]
+): Result[void, string] =
+  if delay.len != pathLen:
+    return err("Expected " & $pathLen & " delays, got " & $delay.len)
+  if hops.len != pathLen:
+    return err("Expected " & $pathLen & " hops, got " & $hops.len)
+  ok()
 
 proc deriveKeyMaterial(keyName: string, s: seq[byte]): seq[byte] =
   @(keyName.toOpenArrayByte(0, keyName.high)) & s
@@ -118,6 +100,14 @@ proc isZeros(data: seq[byte], startIdx: int, endIdx: int): bool =
   return true
 
 proc computeFillerStrings(s: seq[seq[byte]]): Result[seq[byte], string] =
+  ## The filler is what the last hop finds at the end of its beta. Hop j
+  ## decrypts `beta || 0^RoutingBlockSize` with a keystream of
+  ## BetaSize + RoutingBlockSize bytes and passes on everything after the first
+  ## RoutingBlockSize bytes, so each hop appends RoutingBlockSize bytes of its
+  ## keystream and re-encrypts what the hops before it appended. After hop i - 1
+  ## the filler is i * RoutingBlockSize bytes long and is the tail of the
+  ## buffer that hop decrypted, which starts at keystream offset
+  ## BetaSize + RoutingBlockSize - i * RoutingBlockSize.
   var filler: seq[byte] = @[] # Start with an empty filler string
 
   for i in 1 ..< s.len:
@@ -129,19 +119,17 @@ proc computeFillerStrings(s: seq[seq[byte]]): Result[seq[byte], string] =
       burnMem(aes_key)
       burnMem(iv)
 
-    # Compute filler string
-    let
-      fillerLength = (t + 1) * k
-      zeroPadding = newSeq[byte](fillerLength)
+    let zeroPadding = newSeq[byte](RoutingBlockSize)
 
     filler = aes_ctr_start_index(
-      aes_key, iv, filler & zeroPadding, (((t + 1) * (r - i)) + t + 2) * k
+      aes_key, iv, filler & zeroPadding, BetaSize - ((i - 1) * RoutingBlockSize)
     )
 
   return ok(filler)
 
 proc computeBetaGamma(
     s: seq[seq[byte]],
+    ciphertexts: seq[seq[byte]],
     hops: openArray[Hop],
     delay: openArray[Delay],
     destHop: Hop,
@@ -149,8 +137,8 @@ proc computeBetaGamma(
     rng: Rng,
 ): Result[tuple[beta: seq[byte], gamma: seq[byte]], string] =
   ## Calculates the following elements:
-  ## - Beta: The nested encrypted routing information. It encodes the next hop address, the forwarding delay, integrity check Gamma for the next hop, and the Beta for subsequent hops.
-  ## - Gamma: A message authentication code computed over Beta using the session key derived from Alpha. It ensures header integrity at each hop.
+  ## - Beta: The nested encrypted routing information. For each hop it encodes the next hop address, the forwarding delay, the integrity check Gamma for the next hop, the KEM ciphertext for the next hop, and the Beta for subsequent hops.
+  ## - Gamma: A message authentication code computed over the hop's ciphertext and Beta using the session key the hop decapsulates. It ensures header integrity at each hop.
   let sLen = s.len
   var
     beta: seq[byte]
@@ -175,10 +163,14 @@ proc computeBetaGamma(
     if i == sLen - 1:
       let destBytes = destHop.serialize()
       let delayBytes = delay[i].toBytes()
-      # Only the first k zero bytes identify the final hop. The rest is random,
-      # so the final hop cannot infer the path length from the offset of the filler.
-      var padding = newSeq[byte](PaddingLength)
-      rng.generate(padding.toOpenArray(k, padding.high))
+      # The last hop's beta is this block followed by the filler of
+      # (sLen - 1) * RoutingBlockSize bytes, so the padding takes what remains
+      # of BetaSize. Only its first k zero bytes identify the final hop. The
+      # rest is random, so the final hop cannot infer the path length from the
+      # offset of the filler.
+      var padding = newSeq[byte](((r - sLen) * RoutingBlockSize) + k)
+      if padding.len > k:
+        rng.generate(padding.toOpenArray(k, padding.high))
       let destPadding = destBytes & delayBytes & @id & padding
 
       let aes = aes_ctr(beta_aes_key, beta_iv, destPadding)
@@ -186,14 +178,21 @@ proc computeBetaGamma(
       beta = aes & filler
     else:
       let routingInfo = RoutingInfo.init(
-        hops[i + 1], delay[i], gamma, beta[0 .. (((r * (t + 1)) - t) * k) - 1]
+        hops[i + 1],
+        delay[i],
+        gamma,
+        ciphertexts[i + 1],
+        beta[0 .. RoutingInfoBetaSize - 1],
       )
 
       let serializedRoutingInfo = routingInfo.serialize()
 
       beta = aes_ctr(beta_aes_key, beta_iv, serializedRoutingInfo)
 
-    gamma = hmac(mac_key, beta)
+    doAssert beta.len == BetaSize
+    # The MAC covers the ciphertext the hop receives as well as beta, as in
+    # Katzenpost, so the whole header is authenticated explicitly.
+    gamma = hmac(mac_key, ciphertexts[i] & beta)
 
   return ok((beta: beta, gamma: gamma))
 
@@ -250,7 +249,7 @@ proc `=copy`(dst: var ReplyCredential, src: ReplyCredential) {.error.}
 proc `=dup`(src: ReplyCredential): ReplyCredential {.error.}
 
 proc createSURB*(
-    publicKeys: openArray[FieldElement],
+    publicKeys: openArray[MixPublicKey],
     delay: openArray[Delay],
     hops: openArray[Hop],
     id: SURBIdentifier,
@@ -262,16 +261,21 @@ proc createSURB*(
   if id == default(SURBIdentifier):
     return err("id should be initialized")
 
-  # Compute alpha and shared secrets
-  var (alpha_0, s) = computeAlpha(publicKeys, rng).valueOr:
-    return err("Error in alpha generation: " & error)
+  ?checkPathInputs(publicKeys.len, delay, hops)
+
+  # Encapsulate to every hop of the return path
+  var (ciphertexts, s) = encapsulateToPath(publicKeys, rng).valueOr:
+    return err("Error in KEM encapsulation: " & error)
   # The secrets move into the reply credential, or are wiped on failure.
   defer:
     for hopSecret in s.mitems:
       burnMem(hopSecret)
+  let alpha_0 = ciphertexts[0]
 
   # Compute beta and gamma
-  let (beta_0, gamma_0) = computeBetaGamma(s, hops, delay, Hop(), id, rng).valueOr:
+  let (beta_0, gamma_0) = computeBetaGamma(
+    s, ciphertexts, hops, delay, Hop(), id, rng
+  ).valueOr:
     return err("Error in beta and gamma generation: " & error)
 
   # Generate key
@@ -344,7 +348,7 @@ proc recoverSphinxReply*(
 
 proc wrapInSphinxPacket*(
     msg: Message,
-    publicKeys: openArray[FieldElement],
+    publicKeys: openArray[MixPublicKey],
     delay: openArray[Delay],
     hop: openArray[Hop],
     destHop: Hop,
@@ -353,16 +357,21 @@ proc wrapInSphinxPacket*(
   if rng.isNil:
     return err("rng must not be nil")
 
-  # Compute alpha and shared secrets
-  var (alpha_0, s) = computeAlpha(publicKeys, rng).valueOr:
-    return err("Error in alpha generation: " & error)
+  if msg.len != MessageSize:
+    return err("Message must be exactly " & $MessageSize & " bytes")
+  ?checkPathInputs(publicKeys.len, delay, hop)
+
+  # Encapsulate to every hop of the path
+  var (ciphertexts, s) = encapsulateToPath(publicKeys, rng).valueOr:
+    return err("Error in KEM encapsulation: " & error)
   defer:
     for hopSecret in s.mitems:
       burnMem(hopSecret)
+  let alpha_0 = ciphertexts[0]
 
   # Compute beta and gamma
   let (beta_0, gamma_0) = computeBetaGamma(
-    s, hop, delay, destHop, default(SURBIdentifier), rng
+    s, ciphertexts, hop, delay, destHop, default(SURBIdentifier), rng
   ).valueOr:
     return err("Error in beta and gamma generation: " & error)
 
@@ -400,56 +409,75 @@ template extractSurbId(data: seq[byte]): SURBIdentifier =
 
 proc computeTag(sBytes: openArray[byte]): Tag {.raises: [].} =
   ## Compute replay detection tag as H(s) per spec Section 8.6.1 Step 2.
+  ## With a KEM, s is the decapsulated secret. It is a deterministic function of
+  ## the ciphertext and the key, so a replayed header gives the same tag, and
+  ## any other ciphertext gives an unrelated one.
   sha256_hash(sBytes)
 
-proc checkSharedSecret(s: FieldElement): Result[FieldElement, string] {.raises: [].} =
-  # Low-order public inputs collapse X25519 output to zero; reject after multiplication
-  # because that is the point where the subgroup check is observable for X25519.
-  if s.isZeroFieldElement():
-    return err("Invalid alpha: low-order shared secret")
-  ok(s)
+proc toCiphertext(alpha: openArray[byte]): Result[MixCiphertext, string] {.raises: [].} =
+  ## The header's first element as a KEM ciphertext. Only its size can be
+  ## checked here: every byte string of the right size is a ciphertext that
+  ## decapsulates to something.
+  if alpha.len != MixCiphertextSize:
+    return err(
+      "Invalid KEM ciphertext size: " & $alpha.len & ", expected " & $MixCiphertextSize
+    )
+  var ct: MixCiphertext
+  copyMem(addr ct[0], unsafeAddr alpha[0], MixCiphertextSize)
+  ok(ct)
 
 proc computeSharedSecret(
-    alphaFE: FieldElement, privateKey: FieldElement
-): Result[FieldElement, string] {.raises: [].} =
-  checkSharedSecret(multiplyPointWithSecret(alphaFE, privateKey))
+    ciphertext: MixCiphertext, privateKey: MixPrivateKey
+): Result[MixSharedSecret, string] {.raises: [].} =
+  ## Decapsulate. ML-KEM never fails on a ciphertext it was not sent (implicit
+  ## rejection): the result is then a secret unrelated to the sender's, and the
+  ## MAC check rejects the packet. The X25519 part of the `x25519` baseline
+  ## does fail, on a low-order point.
+  let s = kemDecaps(privateKey, ciphertext).valueOr:
+    return err("Invalid KEM ciphertext: " & error)
+  ok(s)
 
 proc checkReplay*(
-    sphinxPacket: SphinxPacket, privateKey: FieldElement, tm: var TagManager
-): Result[tuple[isReplay: bool, sharedSecret: FieldElement], string] =
+    sphinxPacket: SphinxPacket, privateKey: MixPrivateKey, tm: var TagManager
+): Result[tuple[isReplay: bool, sharedSecret: MixSharedSecret], string] =
   ## Check if a Sphinx packet is a replay without doing full processing.
-  ## Returns (isReplay, sharedSecret) to enable reuse of expensive EC multiplication.
+  ## Returns (isReplay, sharedSecret) so that the decapsulation is done once.
   ## The tag is not added until MAC verification succeeds in processSphinxPacket.
   let
     (header, _) = sphinxPacket.get()
     (alpha, _, _) = header.get()
 
-  # Compute shared secret
-  let alphaFE = bytesToAlphaFieldElement(alpha).valueOr:
-    return err("Invalid alpha: " & error)
+  let ciphertext = ?toCiphertext(alpha)
 
-  let s = computeSharedSecret(alphaFE, privateKey).valueOr:
-    return err(error)
+  # Compute shared secret
+  var s = ?computeSharedSecret(ciphertext, privateKey)
+  defer:
+    burnMem(s)
 
   # Compute tag as H(s) per spec
-  let tag = computeTag(fieldElementToBytes(s))
+  let tag = computeTag(s)
 
   ok((isReplay: isTagSeen(tm, tag), sharedSecret: s))
 
-proc isMacValid(beta, gamma, sBytes: seq[byte]): bool {.raises: [].} =
+proc isMacValid(alpha, beta, gamma, sBytes: seq[byte]): bool {.raises: [].} =
   var mac_key = deriveKey(MacKeyLabel, sBytes)
   defer:
     burnMem(mac_key)
 
-  let expectedMac = hmac(mac_key, beta)
+  let expectedMac = hmac(mac_key, alpha & beta)
   # CT.isEqual compares only the shared prefix, so reject unequal lengths first.
   gamma.len == expectedMac.len and CT.isEqual(expectedMac, gamma)
 
 proc peelLayer(
-    alpha, beta, payload: seq[byte], alphaFE: FieldElement, sBytes: seq[byte]
+    beta, payload: seq[byte], sBytes: seq[byte]
 ): Result[ProcessedSphinxPacket, string] {.raises: [].} =
   ## Remove one layer of an authenticated packet, wiping everything derived from
   ## the shared secret (Mix Key Rotation spec §3.3).
+  if beta.len != BetaSize:
+    return err("Beta must be exactly " & $BetaSize & " bytes")
+  if payload.len != PayloadSize:
+    return err("Payload must be exactly " & $PayloadSize & " bytes")
+
   # Derive AES key and IV for the header (beta)
   var
     beta_aes_key = deriveKey(AesKeyLabel, sBytes)
@@ -470,10 +498,14 @@ proc peelLayer(
   lion.decrypt(delta_prime).isOkOr:
     return err("LIONESS decrypt error: " & $error)
 
-  # Compute B
-  let zeroPadding = newSeq[byte]((t + 1) * k)
+  # Compute B: beta extended by one routing block of zeros, decrypted. The
+  # extension turns into the keystream bytes that keep the next beta BetaSize
+  # bytes long.
+  let zeroPadding = newSeq[byte](RoutingBlockSize)
   let B = aes_ctr(beta_aes_key, beta_iv, beta & zeroPadding)
 
+  # The last hop finds k zero bytes after the address, delay and SURB id. At an
+  # intermediate hop these are the first k bytes of the next hop's ciphertext.
   # Older writers zeroed the entire padding. Both encodings start with k zeros.
   if B.isZeros((t + 1) * k, (t + 2) * k - 1):
     let hop = Hop.deserialize(B[0 .. AddrSize - 1]).valueOr:
@@ -503,23 +535,14 @@ proc peelLayer(
     let routingInfo = RoutingInfo.deserialize(B).valueOr:
       return err("Routing info deserialization error: " & error)
 
-    let (address, delay, gamma_prime, beta_prime) = routingInfo.getRoutingInfo()
+    let (address, delay, gamma_prime, alpha_prime, beta_prime) =
+      routingInfo.getRoutingInfo()
 
-    # Compute alpha
-    var blinderInput = alpha & sBytes
-    defer:
-      burnMem(blinderInput)
-    var blinder = bytesToFieldElement(sha256_hash(blinderInput)).valueOr:
-      return err("Error in bytes to field element conversion: " & error)
-    defer:
-      burnMem(blinder)
-
-    let alpha_prime = multiplyPointWithSecret(alphaFE, blinder)
-
-    # Serialize sphinx packet
+    # The next header starts with the ciphertext the sender made for the next
+    # hop. Unlike a blinded group element it is unrelated to the one this hop
+    # received.
     let sphinxPkt = SphinxPacket.init(
-      Header.init(fieldElementToBytes(alpha_prime), beta_prime, gamma_prime),
-      delta_prime,
+      Header.init(alpha_prime, beta_prime, gamma_prime), delta_prime
     )
 
     return ok(
@@ -532,10 +555,7 @@ proc peelLayer(
     )
 
 proc peelLayerIfNew(
-    tagStatus: TagInsertStatus,
-    alpha, beta, payload: seq[byte],
-    alphaFE: FieldElement,
-    sBytes: seq[byte],
+    tagStatus: TagInsertStatus, beta, payload: seq[byte], sBytes: seq[byte]
 ): Result[ProcessedSphinxPacket, string] {.raises: [].} =
   ## Peel the layer only when the packet's tag was newly stored.
   case tagStatus
@@ -544,31 +564,27 @@ proc peelLayerIfNew(
   of TagCacheFull:
     ok(ProcessedSphinxPacket(status: ReplayCacheFull))
   of TagAdded:
-    peelLayer(alpha, beta, payload, alphaFE, sBytes)
+    peelLayer(beta, payload, sBytes)
 
 proc processSphinxPacket*(
     sphinxPacket: SphinxPacket,
-    privateKey: FieldElement,
+    privateKey: MixPrivateKey,
     tm: var TagManager,
-    sharedSecret: Opt[FieldElement] = Opt.none(FieldElement),
+    sharedSecret: Opt[MixSharedSecret] = Opt.none(MixSharedSecret),
 ): Result[ProcessedSphinxPacket, string] {.raises: [].} =
   let
     (header, payload) = sphinxPacket.get()
     (alpha, beta, gamma) = header.get()
 
-  # Validate alpha encoding even when sharedSecret is supplied; alpha still
-  # drives MAC and blinding.
-  let alphaFE = bytesToAlphaFieldElement(alpha).valueOr:
-    return err("Invalid alpha: " & error)
+  # Validate the ciphertext even when sharedSecret is supplied.
+  let ciphertext = ?toCiphertext(alpha)
 
-  let s = sharedSecret.valueOr:
-    computeSharedSecret(alphaFE, privateKey).valueOr:
-      return err(error)
-
-  if s.isZeroFieldElement():
-    return err("Invalid alpha: low-order shared secret")
-
-  let sBytes = fieldElementToBytes(s)
+  var s = sharedSecret.valueOr:
+    ?computeSharedSecret(ciphertext, privateKey)
+  var sBytes = @s
+  defer:
+    burnMem(s)
+    burnMem(sBytes)
 
   # Compute tag as H(s) per spec Section 8.6.1 Step 2
   let tag = computeTag(sBytes)
@@ -577,11 +593,13 @@ proc processSphinxPacket*(
   if sharedSecret.isNone and isTagSeen(tm, tag):
     return ok(ProcessedSphinxPacket(status: Duplicate))
 
-  if not isMacValid(beta, gamma, sBytes):
+  # The MAC covers the ciphertext and beta. The ciphertext is also bound
+  # through s: with any other ciphertext the hop derives another MAC key.
+  if not isMacValid(alpha, beta, gamma, sBytes):
     return ok(ProcessedSphinxPacket(status: InvalidMAC))
 
   # Atomically add the replay tag only after authentication succeeds.
-  peelLayerIfNew(tm.tryAddTag(tag), alpha, beta, payload, alphaFE, sBytes)
+  peelLayerIfNew(tm.tryAddTag(tag), beta, payload, sBytes)
 
 type
   KeyMatchStatus* = enum
@@ -594,7 +612,7 @@ type
     case status*: KeyMatchStatus
     of KeyMatched:
       key*: MixKey
-      sharedSecret: FieldElement
+      sharedSecret: MixSharedSecret
     else:
       discard
 
@@ -607,26 +625,32 @@ proc matchKey*(
   ## never match. KeyTableFull means the packet was built for a key whose replay
   ## table is full (Mix Key Rotation spec §3.4). A KeyMatched packet is
   ## completed by `processSphinxPacket(packet, match)`.
+  ##
+  ## Decapsulating with a key the packet was not built for does not fail (ML-KEM
+  ## implicit rejection); it gives a secret that is pseudorandom and specific to
+  ## that key and ciphertext. So the MAC is what identifies the key, each
+  ## candidate costs one decapsulation, and a wrong candidate's tag H(s) is
+  ## never stored: nothing is written to a replay table here, and
+  ## `processSphinxPacket` stores a tag only under the key whose MAC verified.
   let
     (header, _) = sphinxPacket.get()
     (alpha, beta, gamma) = header.get()
 
-  let alphaFE = bytesToAlphaFieldElement(alpha).valueOr:
-    return err("Invalid alpha: " & error)
+  let ciphertext = ?toCiphertext(alpha)
 
   for key in candidates:
     if key.isDestroyed:
       continue
-    var secret = checkSharedSecret(?key.multiply(alphaFE)).valueOr:
-      return err(error)
-    var sBytes = fieldElementToBytes(secret)
+    var secret = key.decapsulate(ciphertext).valueOr:
+      return err("Invalid KEM ciphertext: " & error)
+    var sBytes = @secret
     defer:
       burnMem(secret)
       burnMem(sBytes)
 
     if key.isTagSeen(computeTag(sBytes)):
       return ok(KeyMatch(status: KeyReplayed))
-    if isMacValid(beta, gamma, sBytes):
+    if isMacValid(alpha, beta, gamma, sBytes):
       if key.isReplayTableFull:
         return ok(KeyMatch(status: KeyTableFull))
       return ok(KeyMatch(status: KeyMatched, key: key, sharedSecret: secret))
@@ -656,19 +680,18 @@ proc processSphinxPacket*(
     (alpha, beta, gamma) = header.get()
     key = match.key
 
-  let alphaFE = bytesToAlphaFieldElement(alpha).valueOr:
-    return err("Invalid alpha: " & error)
+  discard ?toCiphertext(alpha)
 
   # The key can be destroyed between matchKey and this call.
   if key.isDestroyed:
     return err("Destroyed mix key")
 
-  var sBytes = fieldElementToBytes(match.sharedSecret)
+  var sBytes = @(match.sharedSecret)
   defer:
     burnMem(sBytes)
 
   # Rechecked so that a match applied to another packet stores no tag.
-  if not isMacValid(beta, gamma, sBytes):
+  if not isMacValid(alpha, beta, gamma, sBytes):
     return ok(ProcessedSphinxPacket(status: InvalidMAC))
 
-  peelLayerIfNew(key.addTag(computeTag(sBytes)), alpha, beta, payload, alphaFE, sBytes)
+  peelLayerIfNew(key.addTag(computeTag(sBytes)), beta, payload, sBytes)

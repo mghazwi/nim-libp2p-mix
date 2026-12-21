@@ -26,7 +26,7 @@ import ../libp2p_mix/pq/kem
 # ---------------------------------------------------------------------------
 
 const
-  FormatName = "sphinx-nike" ## packet format of this branch
+  FormatName = "kem-sphinx" ## packet format of this branch
   KeyScheme = MixKeySchemeName ## public-key scheme the format is built with
   HopCount = PathLength ## hops in a path (L)
   MaxHops = r ## maximum path length the header is padded for
@@ -35,7 +35,29 @@ const
   BenchMessageSize = MessageSize ## application bytes one packet carries
   BenchSurbSize = SurbSize ## one SURB as embedded in a payload
   BenchPublicKeySize = MixPublicKeySize ## what a node publishes per mix key
-  FormatNotes: seq[string] = @[]
+  HasSurbs = MaxSurbsPerMessage >= 1
+    ## SURB timings are reported only when a SURB can be delivered, that is when
+    ## at least one fits in a message of this build.
+  FormatNotes: seq[string] =
+    @[
+      "KEM Sphinx: one KEM encapsulation per hop by the sender, one " &
+        "decapsulation per hop; header = ct + beta + gamma with beta = " &
+        "(r-1)*(112+ct) + 128 bytes",
+      "message size " & $MessageSize & " bytes (" & (
+        if mixMessageSize != 0: "set with -d:mixMessageSize"
+        else: "automatic: smallest multiple of " & $AutoSizeStep & " >= " &
+          $ClassicMessageSize & " holding " & $mixSurbCapacity & " SURB(s) and " &
+          $AutoSizeMinData & " bytes"
+      ) & "); classical format has " & $ClassicMessageSize,
+    ] & (
+      if HasSurbs: newSeq[string]()
+      else: @[
+        "forward-only configuration: a SURB is " & $SurbSize &
+          " bytes and does not fit in a " & $MessageSize &
+          "-byte message, so SURBs cannot be embedded and the SURB timings " &
+          "are null; sizes_bytes.surb is still the size a SURB would have"
+      ]
+    )
 
 type Path = object
   privateKeys: seq[MixPrivateKey]
@@ -106,8 +128,6 @@ proc benchRecoverReply(built: BuiltSurb, delivered: seq[byte]): seq[byte] =
     RawSurbReply(identifier: built.credential.identifier, encryptedPayload: delivered),
   )
     .expect("recover reply")
-
-const HasSurbs = true
 
 # ---------------------------------------------------------------------------
 # Harness: identical on every branch.

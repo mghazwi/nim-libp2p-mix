@@ -17,7 +17,6 @@ import
     [protocols/ping, peerid, multiaddress, switch, builders, crypto/crypto, crypto/secp]
 import libp2p_mix
 import libp2p_mix/mix_protocol
-import libp2p_mix/curve25519
 
 const NumMixNodes = 10
 

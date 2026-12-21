@@ -5,7 +5,7 @@ import chronicles, chronos, sequtils, results, sets
 import std/[strformat, tables], metrics
 import
   ./[
-    curve25519, mix_keys, delay, padding, mix_message, mix_node, sphinx, serialization,
+    mix_keys, delay, padding, mix_message, mix_node, sphinx, serialization,
     tag_manager, mix_metrics, exit_layer, multiaddr, exit_connection, spam_protection,
     delay_strategy, pool, cover_traffic, surb_store, key_rotation,
   ]
@@ -494,7 +494,7 @@ type PacketKey = object
   of true:
     match: KeyMatch
   of false:
-    sharedSecret: FieldElement
+    sharedSecret: MixSharedSecret
 
 proc checkPacketKey(
     mixProto: MixProtocol, sphinxPacket: SphinxPacket
@@ -964,6 +964,20 @@ proc payloadCapacity(codec: string, envelopeSize: int): Result[int, string] =
     return err("cannot encode messages for this codec")
   ok(capacity)
 
+proc checkSurbCapacity*(numberOfSurbs: int): Result[void, string] =
+  ## Whether `numberOfSurbs` SURBs can be embedded in one message at all. A SURB
+  ## holds a whole header, which with a post-quantum KEM can be larger than the
+  ## message (see docs/pq-kem-sphinx.md), so this fails in a build whose
+  ## message size leaves no room, such as `-d:mixMessageSize=3968`.
+  if numberOfSurbs > MaxSurbsPerMessage:
+    return err(
+      "cannot embed " & $numberOfSurbs & " SURB(s): a SURB is " & $SurbSize &
+        " bytes with mix keys of scheme " & MixKeySchemeName & " and a message is " &
+        $MessageSize & " bytes, so at most " & $MaxSurbsPerMessage &
+        " fit (build with a larger -d:mixMessageSize or -d:mixSurbCapacity)"
+    )
+  ok()
+
 proc getMaxServicePayloadSize*(service: string): Result[int, string] =
   ## Maximum opaque payload accepted by the message-oriented send overloads.
   if service.len == 0:
@@ -976,6 +990,7 @@ proc getMaxMessageSizeForCodec*(
   ## Computes the maximum payload size (in bytes) available for a message when encoded  
   ## with the given `codec`, optionally including space for the chosen number of surbs.  
   ## Returns an error if the codec + surb overhead exceeds the data capacity.  
+  ?checkSurbCapacity(int(numberOfSurbs))
   payloadCapacity(codec, SurbLenSize + int(numberOfSurbs) * SurbSize)
 
 proc drawUsable(
@@ -1352,6 +1367,10 @@ proc sendLocal(
   ## send (or `Opt.none` when `numSurbs == 0`), so the caller can release them
   ## promptly when its connection closes.
   mix_messages_recvd.inc(labelValues = ["Entry"])
+  if useLegacySurbEnvelope:
+    checkSurbCapacity(int(numSurbs)).isOkOr:
+      mix_messages_error.inc(labelValues = ["Entry", "INVALID_SIZE"])
+      return err(error)
   let envelopeSize =
     if useLegacySurbEnvelope:
       SurbLenSize + int(numSurbs) * SurbSize

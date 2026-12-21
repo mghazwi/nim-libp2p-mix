@@ -166,14 +166,14 @@ proc setMembership*(self: SpamProtection, membership: MixMembership) {.raises: [
 
 # Integration helpers for per-hop spam protection
 #
-# Packet Structure (on wire): [Sphinx Packet: 4608 bytes][Sigma: proofSize bytes]
+# Packet Structure (on wire): [Sphinx Packet: PacketSize bytes][Sigma: proofSize bytes]
 #
 # The sigma (σ) field is appended after the Sphinx packet and contains the
 # spam protection proof. This approach:
 # - Keeps Sphinx packet structure unchanged (α|β|γ|δ)
 # - Allows simple append/strip operations at each hop
 # - Each hop: strips old proof, processes Sphinx, appends fresh proof
-# - Total wire size: 4608 + proofSize bytes
+# - Total wire size: PacketSize + proofSize bytes
 
 proc extractProofFromPacket*(
     packetWithProof: var seq[byte], spamProtection: SpamProtection
@@ -184,7 +184,7 @@ proc extractProofFromPacket*(
   ##
   ## Zero-copy optimization: Takes ownership of the input packet via `var`,
   ## truncates it to remove the proof, and only copies the small proof data.
-  ## This avoids copying the large (4608 byte) Sphinx packet.
+  ## This avoids copying the large (PacketSize bytes) Sphinx packet.
   ##
   ## Returns: (sphinxPacket, proof)
   let proofSize = spamProtection.proofSize

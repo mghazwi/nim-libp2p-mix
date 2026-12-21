@@ -6,7 +6,9 @@
 import random, results
 import chronos
 import libp2p/crypto/crypto
-import libp2p_mix/[curve25519, key_rotation, serialization, sphinx, tag_manager, delay]
+import
+  libp2p_mix/[key_rotation, mix_keys, serialization, sphinx, tag_manager, delay]
+import libp2p_mix/pq/kem
 from libp2p_mix/crypto import aes_ctr, kdf, kdfIv
 import ./tools/[unittest, crypto]
 
@@ -20,25 +22,23 @@ proc addPadding(message: openArray[byte], size: int): seq[byte] =
     result.add(newSeq[byte](paddingLength)) # Pad with zeros
 
 # Helper function to create dummy data
-proc createDummyData(): (
-  Message, seq[FieldElement], seq[FieldElement], seq[Delay], seq[Hop], Hop
-) =
-  let (privateKey1, publicKey1) = generateKeyPair().expect("generate keypair error")
-  let (privateKey2, publicKey2) = generateKeyPair().expect("generate keypair error")
-  let (privateKey3, publicKey3) = generateKeyPair().expect("generate keypair error")
+proc createDummyData(
+    pathLen: int = PathLength
+): (Message, seq[MixPrivateKey], seq[MixPublicKey], seq[Delay], seq[Hop], Hop) =
+  var
+    privateKeys: seq[MixPrivateKey]
+    publicKeys: seq[MixPublicKey]
+    delay: seq[Delay]
+    hops: seq[Hop]
+  for _ in 0 ..< pathLen:
+    let (privateKey, publicKey) =
+      generateMixKeyPair(rng()).expect("generate keypair error")
+    privateKeys.add(privateKey)
+    publicKeys.add(publicKey)
+    delay.add(NoDelay)
+    hops.add(Hop.init(newSeq[byte](AddrSize)))
 
   let
-    privateKeys = @[privateKey1, privateKey2, privateKey3]
-    publicKeys = @[publicKey1, publicKey2, publicKey3]
-
-    delay: seq[Delay] = @[NoDelay, NoDelay, NoDelay]
-
-    hops = @[
-      Hop.init(newSeq[byte](AddrSize)),
-      Hop.init(newSeq[byte](AddrSize)),
-      Hop.init(newSeq[byte](AddrSize)),
-    ]
-
     message = newSeq[byte](MessageSize)
     dest = Hop.init(newSeq[byte](AddrSize))
   return (message, privateKeys, publicKeys, delay, hops, dest)
@@ -46,22 +46,42 @@ proc createDummyData(): (
 template randomI(): SURBIdentifier =
   rng().generate(SURBIdentifier)
 
-proc exitPadding(packet: SphinxPacket, key: FieldElement): seq[byte] =
+proc toCt(alpha: seq[byte]): MixCiphertext =
+  doAssert alpha.len == MixCiphertextSize
+  copyMem(addr result[0], unsafeAddr alpha[0], MixCiphertextSize)
+
+proc hopSecret(packet: SphinxPacket, key: MixPrivateKey): seq[byte] =
+  ## The secret the holder of `key` decapsulates from the packet's header.
   let (header, _) = packet.get()
-  let (alpha, beta, _) = header.get()
-  let secret = fieldElementToBytes(
-    multiplyPointWithSecret(bytesToAlphaFieldElement(alpha).get(), key)
-  )
+  let (alpha, _, _) = header.get()
+  @(kemDecaps(key, alpha.toCt()).expect("decapsulation"))
+
+proc decodeBeta(packet: SphinxPacket, key: MixPrivateKey): seq[byte] =
+  ## Beta as the holder of `key` decrypts it, without the zero extension.
+  let (header, _) = packet.get()
+  let (_, beta, _) = header.get()
+  let secret = hopSecret(packet, key)
   proc headerKey(label: string): seq[byte] =
     kdf(@(label.toOpenArrayByte(0, label.high)) & secret)
 
   proc headerIv(label: string): seq[byte] =
     kdfIv(@(label.toOpenArrayByte(0, label.high)) & secret)
 
-  let decoded = aes_ctr(headerKey("aes_key"), headerIv("iv"), beta)
+  aes_ctr(headerKey("aes_key"), headerIv("iv"), beta)
+
+proc exitPadding(
+    packet: SphinxPacket, key: MixPrivateKey, pathLen: int = PathLength
+): seq[byte] =
+  let decoded = decodeBeta(packet, key)
   let start = AddrSize + DelaySize + SurbIdLen
-  let fillerStart = BetaSize - (PathLength - 1) * (t + 1) * k
+  let fillerStart = BetaSize - (pathLen - 1) * RoutingBlockSize
   decoded[start ..< fillerStart]
+
+proc isRejected(res: Result[ProcessedSphinxPacket, string]): bool =
+  ## A header that must not be accepted is either refused outright or fails
+  ## its MAC. Which of the two depends on the KEM: ML-KEM decapsulation never
+  ## fails (implicit rejection), X25519 fails on a low-order point.
+  res.isErr() or res.get().status == InvalidMAC
 
 # Unit tests for sphinx.nim
 suite "Sphinx Tests":
@@ -237,7 +257,7 @@ suite "Sphinx Tests":
       checkReplay(tamperedPacket, privateKeys[0], tm).expect("checkReplay error")
     check not replayAgain.isReplay
 
-  test "all-zero alpha is rejected before processing":
+  test "all-zero ciphertext is rejected and stores no tag":
     let (message, privateKeys, publicKeys, delay, hops, dest) = createDummyData()
     let sp = wrapInSphinxPacket(message, publicKeys, delay, hops, dest, rng()).expect(
         "sphinx wrap error"
@@ -249,12 +269,19 @@ suite "Sphinx Tests":
 
     let packet = SphinxPacket.deserialize(packetBytes).expect("deserialize error")
 
-    check checkReplay(packet, privateKeys[0], tm).isErr()
-    check processSphinxPacket(packet, privateKeys[0], tm).isErr()
+    # ML-KEM decapsulates any ciphertext to some secret, so the packet is
+    # refused by the MAC; the X25519 baseline refuses the zero point itself.
+    let replay = checkReplay(packet, privateKeys[0], tm)
+    check replay.isErr() or not replay.get().isReplay
+    when Kem == KemX25519:
+      check replay.isErr()
+      check processSphinxPacket(packet, privateKeys[0], tm).isErr()
+    check processSphinxPacket(packet, privateKeys[0], tm).isRejected()
 
-    let zeroSecret =
-      bytesToFieldElement(newSeq[byte](FieldElementSize)).expect("zero field element")
-    check processSphinxPacket(packet, privateKeys[0], tm, Opt.some(zeroSecret)).isErr()
+    var zeroSecret: MixSharedSecret
+    check processSphinxPacket(packet, privateKeys[0], tm, Opt.some(zeroSecret))
+      .isRejected()
+    check tm.len == 0
 
   test "zero supplied sharedSecret is rejected":
     let (message, privateKeys, publicKeys, delay, hops, dest) = createDummyData()
@@ -262,53 +289,93 @@ suite "Sphinx Tests":
         "sphinx wrap error"
       )
     let packet = SphinxPacket.deserialize(sp.serialize()).expect("deserialize error")
-    let zeroSecret =
-      bytesToFieldElement(newSeq[byte](FieldElementSize)).expect("zero field element")
+    var zeroSecret: MixSharedSecret
 
-    check processSphinxPacket(packet, privateKeys[0], tm, Opt.some(zeroSecret)).isErr()
+    # A KEM secret is a hash output with no forbidden value; a secret that is
+    # not the packet's fails the MAC.
+    check processSphinxPacket(packet, privateKeys[0], tm, Opt.some(zeroSecret))
+      .isRejected()
+    check tm.len == 0
 
-  test "canonical low-order alpha is rejected after shared-secret computation":
+  test "low-order X25519 ciphertext part is rejected":
     let (message, privateKeys, publicKeys, delay, hops, dest) = createDummyData()
     let sp = wrapInSphinxPacket(message, publicKeys, delay, hops, dest, rng()).expect(
         "sphinx wrap error"
       )
     var packetBytes = sp.serialize()
 
-    # u = 1 is canonical and non-zero, but low-order for Curve25519.
-    for i in 0 ..< AlphaSize:
+    # u = 1 is canonical and non-zero, but low-order for Curve25519. The
+    # X25519 part, where the KEM has one, is the last 32 bytes of the
+    # ciphertext; for a pure ML-KEM scheme this just corrupts the ciphertext.
+    for i in AlphaSize - 32 ..< AlphaSize:
       packetBytes[i] = 0
-    packetBytes[0] = 1
-
-    check bytesToAlphaFieldElement(packetBytes[0 .. AlphaSize - 1]).isOk()
+    packetBytes[AlphaSize - 32] = 1
 
     let packet = SphinxPacket.deserialize(packetBytes).expect("deserialize error")
 
-    check checkReplay(packet, privateKeys[0], tm).isErr()
-    check processSphinxPacket(packet, privateKeys[0], tm).isErr()
+    when Kem == KemX25519:
+      check checkReplay(packet, privateKeys[0], tm).isErr()
+      check processSphinxPacket(packet, privateKeys[0], tm).isErr()
+    check processSphinxPacket(packet, privateKeys[0], tm).isRejected()
+    check tm.len == 0
 
-  test "invalid alpha is rejected even when a valid sharedSecret is supplied":
+  test "tampered ciphertext is rejected even when a valid sharedSecret is supplied":
     let (message, privateKeys, publicKeys, delay, hops, dest) = createDummyData()
     let sp = wrapInSphinxPacket(message, publicKeys, delay, hops, dest, rng()).expect(
         "sphinx wrap error"
       )
     var packetBytes = sp.serialize()
 
-    # A real, non-zero shared secret for hop 0, derived from the untampered
-    # packet. checkReplay does not store a tag, so tm stays clean.
+    # The real shared secret for hop 0, derived from the untampered packet.
+    # checkReplay does not store a tag, so tm stays clean.
     let goodPacket = SphinxPacket.deserialize(packetBytes).expect("deserialize error")
     let (_, validSecret) =
       checkReplay(goodPacket, privateKeys[0], tm).expect("checkReplay error")
-    check not validSecret.isZeroFieldElement()
 
-    # Corrupt alpha to a non-canonical (all-zero) encoding. Even with a valid
-    # supplied secret, alpha validation must run first and reject the packet,
-    # so a caller cannot bypass the public-input checks.
-    for i in 0 ..< AlphaSize:
-      packetBytes[i] = 0
+    # The MAC covers the ciphertext, so a caller that supplies the secret of
+    # another header cannot get a modified ciphertext accepted.
+    for position in [0, AlphaSize div 2, AlphaSize - 1]:
+      var tampered = packetBytes
+      tampered[position] = tampered[position] xor 0x01
+      let packet = SphinxPacket.deserialize(tampered).expect("deserialize error")
+      check processSphinxPacket(packet, privateKeys[0], tm, Opt.some(validSecret))
+        .isRejected()
+    check tm.len == 0
 
+  test "tampered ciphertext invalidates MAC and stores no tag":
+    let (message, privateKeys, publicKeys, delay, hops, dest) = createDummyData()
+    let sp = wrapInSphinxPacket(message, publicKeys, delay, hops, dest, rng()).expect(
+        "sphinx wrap error"
+      )
+    let packetBytes = sp.serialize()
+
+    for position in [0, 1, AlphaSize div 2, AlphaSize - 2]:
+      var tampered = packetBytes
+      tampered[position] = tampered[position] xor 0x04
+      let packet = SphinxPacket.deserialize(tampered).expect("deserialize error")
+      let replay = checkReplay(packet, privateKeys[0], tm)
+      check replay.isErr() or not replay.get().isReplay
+      check processSphinxPacket(packet, privateKeys[0], tm).isRejected()
+    check tm.len == 0
+
+    # The untampered packet is still accepted afterwards.
     let packet = SphinxPacket.deserialize(packetBytes).expect("deserialize error")
+    check processSphinxPacket(packet, privateKeys[0], tm).get().status == Intermediate
+    check tm.len == 1
 
-    check processSphinxPacket(packet, privateKeys[0], tm, Opt.some(validSecret)).isErr()
+  test "a packet processed with another node's key fails the MAC and stores no tag":
+    let (message, privateKeys, publicKeys, delay, hops, dest) = createDummyData()
+    let packet = wrapInSphinxPacket(message, publicKeys, delay, hops, dest, rng())
+      .expect("sphinx wrap error")
+    let (otherKey, _) = generateMixKeyPair(rng()).expect("generate keypair error")
+
+    let processed = processSphinxPacket(packet, otherKey, tm).expect("processing error")
+    check:
+      processed.status == InvalidMAC
+      tm.len == 0
+    # A hop cannot open a layer that is not its own either.
+    check processSphinxPacket(packet, privateKeys[1], tm).get().status == InvalidMAC
+    check tm.len == 0
 
   test "tampered Beta invalidates MAC":
     let (message, privateKeys, publicKeys, delay, hops, dest) = createDummyData()
@@ -415,11 +482,13 @@ suite "Sphinx Tests":
 
     check processed.status == ReplayCacheFull
 
-  test "alpha high-bit malleability is rejected as non-canonical":
-    # Flipping α's RFC 7748-masked top bit yields different α bytes but the same
-    # shared secret s. It used to slip through and be caught later by the H(s)
-    # replay tag; now the canonical-α check rejects the non-canonical encoding
-    # (top bit set ⇒ value ≥ 2^255 > p) outright, which is strictly stronger.
+  test "ciphertext high-bit malleability is rejected":
+    # For KEMs with an X25519 part the last ciphertext byte holds the RFC 7748
+    # masked top bit: flipping it gives other ciphertext bytes but the same
+    # X25519 output. The combiner hashes the ciphertext, so the secret (and
+    # with it the replay tag) changes and the MAC rejects the copy; it is not a
+    # second valid encoding of the same packet. For pure ML-KEM the flip is an
+    # ordinary ciphertext modification.
     let (message, privateKeys, publicKeys, delay, hops, dest) = createDummyData()
 
     let sp = wrapInSphinxPacket(message, publicKeys, delay, hops, dest, rng()).expect(
@@ -435,17 +504,18 @@ suite "Sphinx Tests":
     let packet = SphinxPacket.deserialize(packetBytes).expect("deserialize error")
     let malleated = SphinxPacket.deserialize(malleatedBytes).expect("deserialize error")
 
+    check hopSecret(packet, privateKeys[0]) != hopSecret(malleated, privateKeys[0])
+
     let first =
       processSphinxPacket(packet, privateKeys[0], tm).expect("Sphinx processing error")
     check first.status == Intermediate
 
-    check processSphinxPacket(malleated, privateKeys[0], tm).isErr()
+    check processSphinxPacket(malleated, privateKeys[0], tm).isRejected()
+    check tm.len == 1
 
-  test "checkReplay rejects alpha high-bit malleability as non-canonical":
-    # Same α-malleability as the test above, exercised through the production path:
-    # mix_protocol calls checkReplay (read-only) then processSphinxPacket. The
-    # original packet processes normally; the malleated copy is non-canonical, so
-    # checkReplay rejects it before the H(s) replay check rather than flagging it.
+  test "checkReplay then process rejects ciphertext high-bit malleability":
+    # Same malleability as the test above, exercised through the production path:
+    # mix_protocol calls checkReplay (read-only) then processSphinxPacket.
     let (message, privateKeys, publicKeys, delay, hops, dest) = createDummyData()
     let sp = wrapInSphinxPacket(message, publicKeys, delay, hops, dest, rng()).expect(
         "sphinx wrap error"
@@ -471,8 +541,15 @@ suite "Sphinx Tests":
       .expect("processing error")
     check processed.status == Intermediate
 
-    # The malleated copy is non-canonical, so checkReplay rejects it outright.
-    check checkReplay(malleated, privateKeys[0], tm).isErr()
+    # The malleated copy has another secret: it is not flagged as a replay, and
+    # processing it fails the MAC.
+    let second = checkReplay(malleated, privateKeys[0], tm).expect("checkReplay error")
+    check:
+      not second.isReplay
+      processSphinxPacket(
+        malleated, privateKeys[0], tm, Opt.some(second.sharedSecret)
+      ).isRejected()
+      tm.len == 1
 
   test "sphinx wrap and process message sizes":
     let MessageSizes = @[32, 64, 128, 256, 512]
@@ -796,6 +873,198 @@ suite "Sphinx Tests":
       normal.status == reused.status
       normal.serializedSphinxPacket == reused.serializedSphinxPacket
 
+suite "KEM Sphinx format":
+  var tm: TagManager
+
+  setup:
+    tm = TagManager.new()
+
+  teardown:
+    clearTags(tm)
+
+  test "sizes follow from the KEM ciphertext size":
+    check:
+      AlphaSize == KemCiphertextSize
+      RoutingBlockSize == AddrSize + DelaySize + GammaSize + KemCiphertextSize
+      BetaSize == (r - 1) * RoutingBlockSize + AddrSize + DelaySize + SurbIdLen + k
+      HeaderSize == KemCiphertextSize + BetaSize + GammaSize
+      PacketSize == HeaderSize + k + MessageSize
+      SurbSize == HeaderSize + AddrSize + SymKeySize
+      MixPublicKeySize == KemPublicKeySize
+
+  test "every path length up to r traverses with a constant header size":
+    for pathLen in 1 .. r:
+      var (message, privateKeys, publicKeys, delay, hops, dest) =
+        createDummyData(pathLen)
+      rng().generate(message)
+      for i in 0 ..< pathLen:
+        var address = newSeq[byte](AddrSize)
+        rng().generate(address)
+        hops[i] = Hop.init(address)
+        delay[i] = uint16(i + 1)
+      delay[^1] = NoDelay # the exit is recognised by a zero delay and SURB id
+
+      var packet = wrapInSphinxPacket(message, publicKeys, delay, hops, dest, rng())
+        .expect("sphinx wrap error")
+      for i in 0 ..< pathLen:
+        let wire = packet.serialize()
+        check wire.len == PacketSize
+        let processed = processSphinxPacket(packet, privateKeys[i], tm).expect(
+            "processing error"
+          )
+        if i < pathLen - 1:
+          require processed.status == Intermediate
+          check:
+            processed.nextHop == hops[i + 1]
+            processed.delay == delay[i]
+            processed.serializedSphinxPacket.len == PacketSize
+          packet = SphinxPacket.deserialize(processed.serializedSphinxPacket).expect(
+              "deserialize error"
+            )
+        else:
+          require processed.status == Exit
+          check:
+            processed.destination == dest
+            processed.messageChunk == message
+      check tm.len == pathLen
+      clearTags(tm)
+
+  test "every path length up to r carries a SURB reply":
+    for pathLen in 1 .. r:
+      var (message, privateKeys, publicKeys, delay, hops, _) = createDummyData(pathLen)
+      rng().generate(message)
+      let id = randomI()
+      let built =
+        createSURB(publicKeys, delay, hops, id, rng()).expectMove("create SURB")
+      check built.surb.serializeSurb().get().len == SurbSize
+
+      var packet = useSURB(built.surb, message)
+      for i in 0 ..< pathLen:
+        check packet.serialize().len == PacketSize
+        let processed = processSphinxPacket(packet, privateKeys[i], tm).expect(
+            "processing error"
+          )
+        if i < pathLen - 1:
+          require processed.status == Intermediate
+          packet = SphinxPacket.deserialize(processed.serializedSphinxPacket).expect(
+              "deserialize error"
+            )
+        else:
+          require processed.status == Reply
+          check processed.id == id
+          let recovered = recoverSphinxReply(
+            built.credential,
+            RawSurbReply(identifier: id, encryptedPayload: processed.delta_prime),
+          )
+          check recovered.get() == message
+      clearTags(tm)
+
+  test "the last hop sees a zero marker and random padding whatever the path length":
+    for pathLen in 1 .. r:
+      let (message, privateKeys, publicKeys, delay, hops, dest) =
+        createDummyData(pathLen)
+      var packet = wrapInSphinxPacket(message, publicKeys, delay, hops, dest, rng())
+        .expect("sphinx wrap error")
+      for i in 0 ..< pathLen - 1:
+        let step = processSphinxPacket(packet, privateKeys[i], tm).get()
+        require step.status == Intermediate
+        packet = SphinxPacket.deserialize(step.serializedSphinxPacket).get()
+      let padding = exitPadding(packet, privateKeys[^1], pathLen)
+      check:
+        padding.len == (r - pathLen) * RoutingBlockSize + k
+        padding[0 ..< k] == newSeq[byte](k)
+      if pathLen < r:
+        check padding[k .. ^1] != newSeq[byte](padding.len - k)
+      clearTags(tm)
+
+  test "each hop finds the next hop's ciphertext in its routing block":
+    let (message, privateKeys, publicKeys, delay, hops, dest) = createDummyData()
+    var packet = wrapInSphinxPacket(message, publicKeys, delay, hops, dest, rng())
+      .expect("sphinx wrap error")
+    var seen: seq[seq[byte]]
+    for i in 0 ..< PathLength - 1:
+      let decoded = decodeBeta(packet, privateKeys[i])
+      let offset = AddrSize + DelaySize + GammaSize
+      let nextCiphertext = decoded[offset ..< offset + AlphaSize]
+      let step = processSphinxPacket(packet, privateKeys[i], tm).get()
+      require step.status == Intermediate
+      packet = SphinxPacket.deserialize(step.serializedSphinxPacket).get()
+      # The next header starts with exactly that ciphertext, and it is
+      # unrelated to the ciphertexts of the hops before it.
+      check packet.get()[0].get()[0] == nextCiphertext
+      check nextCiphertext notin seen
+      seen.add(nextCiphertext)
+
+  test "two packets over the same path share no header bytes by construction":
+    let (message, _, publicKeys, delay, hops, dest) = createDummyData()
+    let
+      first = wrapInSphinxPacket(message, publicKeys, delay, hops, dest, rng()).get()
+      second = wrapInSphinxPacket(message, publicKeys, delay, hops, dest, rng()).get()
+    check:
+      first.get()[0].get()[0] != second.get()[0].get()[0]
+      first.get()[0].get()[1] != second.get()[0].get()[1]
+      first.get()[0].get()[2] != second.get()[0].get()[2]
+
+  test "paths longer than r and mismatched inputs are refused":
+    let (message, _, publicKeys, delay, hops, dest) = createDummyData(r + 1)
+    check:
+      wrapInSphinxPacket(message, publicKeys, delay, hops, dest, rng()).isErr()
+      createSURB(publicKeys, delay, hops, randomI(), rng()).isErr()
+      wrapInSphinxPacket(
+        message, publicKeys[0 ..< 3], delay[0 ..< 2], hops[0 ..< 3], dest, rng()
+      )
+      .isErr()
+      wrapInSphinxPacket(
+        message, publicKeys[0 ..< 3], delay[0 ..< 3], hops[0 ..< 2], dest, rng()
+      )
+      .isErr()
+      createSURB(publicKeys[0 ..< 3], delay[0 ..< 2], hops[0 ..< 3], randomI(), rng())
+      .isErr()
+      wrapInSphinxPacket(
+        message[0 ..< MessageSize - 1],
+        publicKeys[0 ..< 3],
+        delay[0 ..< 3],
+        hops[0 ..< 3],
+        dest,
+        rng(),
+      )
+      .isErr()
+
+  test "an invalid mix public key is an error, not a crash":
+    var (message, _, publicKeys, delay, hops, dest) = createDummyData()
+    # ML-KEM rejects a public key whose coefficients are not reduced (FIPS 203
+    # input check); the X25519 baseline rejects a low-order point.
+    for i in 0 ..< MixPublicKeySize:
+      publicKeys[1][i] = (if KemIsPostQuantum: 0xff'u8 else: 0x00'u8)
+    let wrapped = wrapInSphinxPacket(message, publicKeys, delay, hops, dest, rng())
+    check wrapped.isErr()
+    let surb = createSURB(publicKeys, delay, hops, randomI(), rng())
+    check surb.isErr()
+
+  test "a header of the wrong size is refused":
+    let (message, privateKeys, publicKeys, delay, hops, dest) = createDummyData()
+    let sp = wrapInSphinxPacket(message, publicKeys, delay, hops, dest, rng()).get()
+    let (header, payload) = sp.get()
+    let (alpha, beta, gamma) = header.get()
+
+    let shortAlpha =
+      SphinxPacket.init(Header.init(alpha[0 ..< alpha.len - 1], beta, gamma), payload)
+    check:
+      processSphinxPacket(shortAlpha, privateKeys[0], tm).isErr()
+      checkReplay(shortAlpha, privateKeys[0], tm).isErr()
+
+    let longAlpha = SphinxPacket.init(Header.init(alpha & @[0'u8], beta, gamma), payload)
+    check processSphinxPacket(longAlpha, privateKeys[0], tm).isErr()
+
+    let shortBeta =
+      SphinxPacket.init(Header.init(alpha, beta[0 ..< beta.len - 1], gamma), payload)
+    check processSphinxPacket(shortBeta, privateKeys[0], tm).isRejected()
+
+    check:
+      SphinxPacket.deserialize(sp.serialize() & @[0'u8]).isErr()
+      SphinxPacket.deserialize(sp.serialize()[0 ..< PacketSize - 1]).isErr()
+      tm.len == 0
+
 suite "Sphinx Key Rotation":
   let start = Moment.init(1_000_000, Second)
 
@@ -813,7 +1082,7 @@ suite "Sphinx Key Rotation":
     ring.update(start)
     ring.update(rotated())
 
-  proc packetFor(firstHopKey: FieldElement): SphinxPacket =
+  proc packetFor(firstHopKey: MixPublicKey): SphinxPacket =
     ## A packet whose first hop is built for firstHopKey.
     var (message, _, publicKeys, delay, hops, dest) = createDummyData()
     publicKeys[0] = firstHopKey
@@ -844,7 +1113,7 @@ suite "Sphinx Key Rotation":
 
   test "a packet built for no candidate stores no tag":
     let candidates = ring.candidates(rotated())
-    let (_, otherKey) = generateKeyPair().expect("generate keypair error")
+    let (_, otherKey) = generateMixKeyPair(rng()).expect("generate keypair error")
     let packet = packetFor(otherKey)
 
     check:
@@ -896,13 +1165,63 @@ suite "Sphinx Key Rotation":
       match.status == KeyReplayed
       processSphinxPacket(packet, match).error == "Unmatched packet: KeyReplayed"
 
-  test "matchKey rejects a low-order alpha":
+  test "matchKey matches no key for an all-zero ciphertext":
     var packetBytes = packetFor(ring.currentPublicKey().get()).serialize()
-    for i in 0 ..< FieldElementSize:
+    for i in 0 ..< AlphaSize:
       packetBytes[i] = 0
     let packet = SphinxPacket.deserialize(packetBytes).expect("deserialize error")
 
-    check matchKey(packet, ring.candidates(rotated())).isErr
+    let candidates = ring.candidates(rotated())
+    let match = matchKey(packet, candidates)
+    # The X25519 baseline refuses the low-order point; ML-KEM decapsulates it
+    # to a secret that fails the MAC under every key.
+    when Kem == KemX25519:
+      check match.isErr
+    check:
+      match.isErr or match.get().status == NoKeyMatched
+      candidates[0].tagCount == 0
+      candidates[1].tagCount == 0
+
+  test "a tampered ciphertext matches no key and is not taken for a replay":
+    let candidates = ring.candidates(rotated())
+    for target in 0 .. 1:
+      let packet = packetFor(candidates[target].publicKey)
+      # Store the packet's tag under the key it was built for.
+      var match = matchKey(packet, candidates).expect("matchKey error")
+      check processSphinxPacket(packet, match).expect("processing error").status ==
+        Intermediate
+
+      # Implicit rejection gives each candidate another pseudorandom secret for
+      # the modified ciphertext: no MAC verifies, no stored tag matches, and
+      # nothing is written to either replay table.
+      var tamperedBytes = packet.serialize()
+      tamperedBytes[3] = tamperedBytes[3] xor 0x10
+      let tampered = SphinxPacket.deserialize(tamperedBytes).expect("deserialize error")
+      check:
+        matchKey(tampered, candidates).expect("matchKey error").status == NoKeyMatched
+        candidates[target].tagCount == 1
+        candidates[1 - target].tagCount == (if target == 0: 0 else: 1)
+        matchKey(packet, candidates).expect("matchKey error").status == KeyReplayed
+      # A fresh packet for the same key is unaffected.
+      check matchKey(packetFor(candidates[target].publicKey), candidates)
+        .expect("matchKey error").status == KeyMatched
+
+  test "trying a wrong key first does not block the right key":
+    # The current key is tried first on a packet built for the old key. Its
+    # decapsulation succeeds with an unrelated secret, which must neither
+    # match nor leave a tag behind that would later hide a real packet.
+    let candidates = ring.candidates(rotated())
+    for _ in 0 ..< 3:
+      let packet = packetFor(candidates[1].publicKey)
+      var match = matchKey(packet, candidates).expect("matchKey error")
+      check:
+        match.status == KeyMatched
+        match.key == candidates[1]
+      check processSphinxPacket(packet, match).expect("processing error").status ==
+        Intermediate
+    check:
+      candidates[0].tagCount == 0
+      candidates[1].tagCount == 3
 
   test "a match applied to another packet stores no tag":
     let candidates = ring.candidates(rotated())
@@ -974,7 +1293,7 @@ suite "Sphinx Key Rotation":
     let (message, _, _, delay, hops, dest) = createDummyData()
     var
       rings: seq[MixKeyRing]
-      publicKeys: seq[FieldElement]
+      publicKeys: seq[MixPublicKey]
     for _ in 0 ..< PathLength:
       let hopRing = MixKeyRing.new(config, rng(), replayTableCapacity = 16)
       hopRing.update(start)

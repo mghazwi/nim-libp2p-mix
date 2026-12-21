@@ -6,7 +6,8 @@
 import chronos, metrics, results, sequtils
 import
   libp2p/[crypto/crypto, crypto/secp, multiaddress, peeraddrpolicy, peerid, peerstore]
-import libp2p_mix/[mix_metrics, mix_node, multiaddr, pool]
+import libp2p_mix/[mix_keys, mix_metrics, mix_node, multiaddr, pool]
+import libp2p_mix/pq/kem
 import ./tools/unittest
 import ./tools/crypto
 import ./utils
@@ -55,6 +56,50 @@ suite "MixNodePool Tests":
     for pubInfo in pubInfos:
       check pool.get(pubInfo.peerId).isSome
       check pool.get(pubInfo.peerId).get() == pubInfo
+
+  test "a mix key of KEM size survives the pool unchanged":
+    # Keys are 1.2 to 1.6 KB with a post-quantum KEM, not 32 bytes.
+    let pubInfo = mixNodes[0].toMixPubInfo()
+    check:
+      pubInfo.mixPubKey.len == MixPublicKeySize
+      MixPublicKeySize == KemPublicKeySize
+      pubInfo.mixPubKey.isValidMixPublicKey()
+
+    pool.add(pubInfo)
+    let hop = pool.getHop(pubInfo.peerId)
+    check:
+      hop.isSome
+      hop.get().info.mixPubKey == mixNodes[0].mixPubKey
+    # The stored key is the one the node's private key decapsulates for.
+    let enc = kemEncaps(hop.get().info.mixPubKey, rng()).expect("encapsulation")
+    check kemDecaps(mixNodes[0].mixPrivKey, enc.ciphertext).get() == enc.sharedSecret
+
+  test "a record with an invalid mix key is not added and drops the old key":
+    let pubInfo = mixNodes[0].toMixPubInfo()
+    pool.add(pubInfo)
+    check pool.len == 1
+
+    # Not the encoding of any KEM public key: unreduced ML-KEM coefficients,
+    # or for the X25519 baseline the zero point.
+    var badKey: MixPublicKey
+    for i in 0 ..< badKey.len:
+      badKey[i] = (if KemIsPostQuantum: 0xff'u8 else: 0x00'u8)
+    check not badKey.isValidMixPublicKey()
+
+    let other = mixNodes[1].toMixPubInfo()
+    pool.add(
+      MixPubInfo.init(other.peerId, other.multiAddr, badKey, other.libp2pPubKey)
+    )
+    check:
+      pool.len == 1
+      pool.get(other.peerId).isNone
+
+    pool.add(
+      MixPubInfo.init(pubInfo.peerId, pubInfo.multiAddr, badKey, pubInfo.libp2pPubKey)
+    )
+    check:
+      pool.len == 0
+      pool.get(pubInfo.peerId).isNone
 
   test "bulk add with empty seq is no-op":
     pool.add(newSeq[MixPubInfo]())

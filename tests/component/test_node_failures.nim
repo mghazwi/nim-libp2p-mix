@@ -43,135 +43,173 @@ suite "Mix Protocol - Node Failures":
   asyncTeardown:
     checkTrackers()
 
-  asyncTest "multiple SURBs - reply received when one path unavailable":
-    ## 2 SURBs with separate paths.
-    ## Stop a node from SURB[0]'s path after forward delivery.
-    ## Reply must arrive via SURB[1].
-    const TestCodec = "/delayed-response/test/1.0.0"
-    const ReadLen = 1024
+  # The next three tests each embed two SURBs in one message. A SURB holds a
+  # whole header, so with a post-quantum KEM two of them need a larger message
+  # than the default of this build (see docs/pq-kem-sphinx.md): build with
+  # -d:mixSurbCapacity=2 or more to run them. Otherwise the test in the `else`
+  # branch checks that asking for two SURBs is refused with a clear error.
+  when MaxSurbsPerMessage >= 2:
+    asyncTest "multiple SURBs - reply received when one path unavailable":
+      ## 2 SURBs with separate paths.
+      ## Stop a node from SURB[0]'s path after forward delivery.
+      ## Reply must arrive via SURB[1].
+      const TestCodec = "/delayed-response/test/1.0.0"
+      const ReadLen = 1024
 
-    let testPayload = "forward message".toBytes()
-    let responseData = "reply via surviving SURB".toBytes()
+      let testPayload = "forward message".toBytes()
+      let responseData = "reply via surviving SURB".toBytes()
 
-    var received = newFuture[seq[byte]]()
-    var proceed = newFuture[void]()
+      var received = newFuture[seq[byte]]()
+      var proceed = newFuture[void]()
 
-    let destProto = LPProtocol.new()
-    destProto.codec = TestCodec
-    destProto.handler = proc(
-        conn: Connection, proto: string
-    ) {.async: (raises: [CancelledError]).} =
-      try:
-        received.complete(await conn.readLp(ReadLen))
-        await proceed
-        await conn.writeLp(responseData)
-      except CatchableError as e:
-        raiseAssert e.msg
+      let destProto = LPProtocol.new()
+      destProto.codec = TestCodec
+      destProto.handler = proc(
+          conn: Connection, proto: string
+      ) {.async: (raises: [CancelledError]).} =
+        try:
+          received.complete(await conn.readLp(ReadLen))
+          await proceed
+          await conn.writeLp(responseData)
+        except CatchableError as e:
+          raiseAssert e.msg
 
-    let (nodes, mock) = await setupMixNodesWithMock(
-      10, destReadBehavior = Opt.some((codec: TestCodec, callback: readLp(ReadLen)))
-    )
-
-    let (destNode, _) = await setupDestNode(destProto)
-
-    # Force separate SURB paths: nodes[2..4] for SURB 0, nodes[5..7] for SURB 1
-    mock.surbPeerSets = @[
-      nodes[2 .. 4].mapIt(it.switch.peerInfo.peerId),
-      nodes[5 .. 7].mapIt(it.switch.peerInfo.peerId),
-    ]
-
-    await startNodes(nodes)
-    defer:
-      await stopDestNode(destNode)
-      await stopNodes(nodes)
-
-    let conn = mock
-      .toConnection(
-        destNode.toMixDestination(),
-        TestCodec,
-        MixParameters(expectReply: Opt.some(true), numSurbs: Opt.some(byte(2))),
+      let (nodes, mock) = await setupMixNodesWithMock(
+        10, destReadBehavior = Opt.some((codec: TestCodec, callback: readLp(ReadLen)))
       )
-      .expect("could not build connection")
 
-    await conn.writeLp(testPayload)
+      let (destNode, _) = await setupDestNode(destProto)
 
-    check testPayload == await received.wait(10.seconds)
+      # Force separate SURB paths: nodes[2..4] for SURB 0, nodes[5..7] for SURB 1
+      mock.surbPeerSets = @[
+        nodes[2 .. 4].mapIt(it.switch.peerInfo.peerId),
+        nodes[5 .. 7].mapIt(it.switch.peerInfo.peerId),
+      ]
 
-    # Stop a node from SURB[0]'s path
-    let nodeToStop =
-      nodes.filterIt(it.switch.peerInfo.peerId == mock.actualSurbPeers[0][0])[0]
-    await nodeToStop.switch.stop()
+      await startNodes(nodes)
+      defer:
+        await stopDestNode(destNode)
+        await stopNodes(nodes)
 
-    # Signal dest node to send reply — must arrive via SURB[1]
-    proceed.complete()
+      let conn = mock
+        .toConnection(
+          destNode.toMixDestination(),
+          TestCodec,
+          MixParameters(expectReply: Opt.some(true), numSurbs: Opt.some(byte(2))),
+        )
+        .expect("could not build connection")
 
-    let response = await conn.readLp(ReadLen).wait(10.seconds)
-    await conn.close()
+      await conn.writeLp(testPayload)
 
-    check:
-      response == responseData
-      mock.receivedPacketCount == 1
+      check testPayload == await received.wait(10.seconds)
 
-  asyncTest "multiple SURBs - both replies received, only one delivered":
-    ## 2 SURBs, all paths healthy. Exit sends reply via ALL SURBs.
-    ## Both replies arrive at the sender's mix layer,
-    ## but only one is delivered to the application.
-    let (nodes, mock) = await setupMixNodesWithMock(
-      10, destReadBehavior = Opt.some((codec: PingCodec, callback: readExactly(32)))
-    )
+      # Stop a node from SURB[0]'s path
+      let nodeToStop =
+        nodes.filterIt(it.switch.peerInfo.peerId == mock.actualSurbPeers[0][0])[0]
+      await nodeToStop.switch.stop()
 
-    let (destNode, pingProto) = await setupDestNode(Ping.new(rng = rng()))
+      # Signal dest node to send reply — must arrive via SURB[1]
+      proceed.complete()
 
-    await startNodes(nodes)
-    defer:
-      await stopDestNode(destNode)
-      await stopNodes(nodes)
+      let response = await conn.readLp(ReadLen).wait(10.seconds)
+      await conn.close()
 
-    let conn = mock
-      .toConnection(
+      check:
+        response == responseData
+        mock.receivedPacketCount == 1
+
+    asyncTest "multiple SURBs - both replies received, only one delivered":
+      ## 2 SURBs, all paths healthy. Exit sends reply via ALL SURBs.
+      ## Both replies arrive at the sender's mix layer,
+      ## but only one is delivered to the application.
+      let (nodes, mock) = await setupMixNodesWithMock(
+        10, destReadBehavior = Opt.some((codec: PingCodec, callback: readExactly(32)))
+      )
+
+      let (destNode, pingProto) = await setupDestNode(Ping.new(rng = rng()))
+
+      await startNodes(nodes)
+      defer:
+        await stopDestNode(destNode)
+        await stopNodes(nodes)
+
+      let conn = mock
+        .toConnection(
+          destNode.toMixDestination(),
+          pingProto.codec,
+          MixParameters(expectReply: Opt.some(true), numSurbs: Opt.some(byte(2))),
+        )
+        .expect("could not build connection")
+      defer:
+        await conn.close()
+
+      let response = await pingProto.ping(conn)
+      check response != 0.seconds
+
+      # Second read: no more replies delivered
+      expect LPStreamEOFError:
+        var buf: byte
+        await conn.readExactly(addr buf, 1)
+
+      # Both SURB replies arrived at the mix layer
+      checkUntilTimeout:
+        mock.receivedPacketCount == 2
+
+      # Each arrived reply consumes its own credential, even though the legacy
+      # stream adapter exposes only the first response.
+      check mock.surbCredsLen == 0
+
+    asyncTest "native send queue receives one response per SURB":
+      let (nodes, mock) = await setupMixNodesWithMock(
+        10, destReadBehavior = Opt.some((codec: PingCodec, callback: readExactly(32)))
+      )
+      let (destNode, pingProto) = await setupDestNode(Ping.new(rng = rng()))
+      await startNodes(nodes)
+      defer:
+        await stopDestNode(destNode)
+        await stopNodes(nodes)
+
+      let incoming = newAsyncQueue[seq[byte]]()
+      let payload = newSeqWith(32, byte(42))
+      let sent = await mock.anonymizeLocalProtocolSend(
+        incoming, payload, pingProto.codec, destNode.toMixDestination(), byte(2)
+      )
+      check sent.isOk()
+      check (await incoming.get().wait(10.seconds)) == payload
+      check (await incoming.get().wait(10.seconds)) == payload
+      check mock.surbCredsLen == 0
+
+  else:
+    asyncTest "multiple SURBs - refused when a message holds only one (needs -d:mixSurbCapacity=2)":
+      let (nodes, mock) = await setupMixNodesWithMock(
+        10, destReadBehavior = Opt.some((codec: PingCodec, callback: readExactly(32)))
+      )
+      let (destNode, pingProto) = await setupDestNode(Ping.new(rng = rng()))
+      await startNodes(nodes)
+      defer:
+        await stopDestNode(destNode)
+        await stopNodes(nodes)
+
+      let conn = mock.toConnection(
         destNode.toMixDestination(),
         pingProto.codec,
         MixParameters(expectReply: Opt.some(true), numSurbs: Opt.some(byte(2))),
       )
-      .expect("could not build connection")
-    defer:
-      await conn.close()
+      check:
+        conn.isErr
+        conn.error.startsWith("cannot embed 2 SURB(s)")
 
-    let response = await pingProto.ping(conn)
-    check response != 0.seconds
-
-    # Second read: no more replies delivered
-    expect LPStreamEOFError:
-      var buf: byte
-      await conn.readExactly(addr buf, 1)
-
-    # Both SURB replies arrived at the mix layer
-    checkUntilTimeout:
-      mock.receivedPacketCount == 2
-
-    # Each arrived reply consumes its own credential, even though the legacy
-    # stream adapter exposes only the first response.
-    check mock.surbCredsLen == 0
-
-  asyncTest "native send queue receives one response per SURB":
-    let (nodes, mock) = await setupMixNodesWithMock(
-      10, destReadBehavior = Opt.some((codec: PingCodec, callback: readExactly(32)))
-    )
-    let (destNode, pingProto) = await setupDestNode(Ping.new(rng = rng()))
-    await startNodes(nodes)
-    defer:
-      await stopDestNode(destNode)
-      await stopNodes(nodes)
-
-    let incoming = newAsyncQueue[seq[byte]]()
-    let payload = newSeqWith(32, byte(42))
-    let sent = await mock.anonymizeLocalProtocolSend(
-      incoming, payload, pingProto.codec, destNode.toMixDestination(), byte(2)
-    )
-    check sent.isOk()
-    check (await incoming.get().wait(10.seconds)) == payload
-    check (await incoming.get().wait(10.seconds)) == payload
-    check mock.surbCredsLen == 0
+      let sent = await mock.anonymizeLocalProtocolSend(
+        newAsyncQueue[seq[byte]](),
+        newSeqWith(32, byte(42)),
+        pingProto.codec,
+        destNode.toMixDestination(),
+        byte(2),
+      )
+      check:
+        sent.isErr
+        sent.error.startsWith("cannot embed 2 SURB(s)")
+        mock.surbCredsLen == 0
 
   asyncTest "sender times out when destination is unreachable":
     ## Exit node gets DialFailedError and must not fabricate an empty SURB reply.
@@ -212,6 +250,8 @@ suite "Mix Protocol - Node Failures":
       mock.surbCredsLen == 0
 
   asyncTest "reply timeout releases the SURB credentials":
+    # Two SURBs where a message holds two, otherwise as many as it holds.
+    const TimeoutSurbs = min(2, MaxSurbsPerMessage)
     ## Destination never answers, so no reply can ever come back. readOnce
     ## must give up and drop the credentials rather than hold them.
     const TestCodec = "/silent/test/1.0.0"
@@ -237,7 +277,7 @@ suite "Mix Protocol - Node Failures":
         TestCodec,
         MixParameters(
           expectReply: Opt.some(true),
-          numSurbs: Opt.some(byte(2)),
+          numSurbs: Opt.some(byte(TimeoutSurbs)),
           replyTimeout: Opt.some(2.seconds),
         ),
       )
@@ -252,7 +292,7 @@ suite "Mix Protocol - Node Failures":
 
     await conn.writeLp(@[1.byte, 2, 3])
     discard await destProto.receivedMessages.get().wait(10.seconds)
-    check sender.surbCredsLen == 2
+    check sender.surbCredsLen == TimeoutSurbs
 
     # libp2p convention: a timeout surfaces as end-of-stream, not a distinct
     # error type, so existing protocol code needs no mix-specific handling.
@@ -328,7 +368,11 @@ suite "Mix Protocol - Node Failures":
       .toConnection(
         destNode.toMixDestination(),
         pingProto.codec,
-        MixParameters(expectReply: Opt.some(true), numSurbs: Opt.some(byte(4))),
+        # Four SURBs where a message holds four, otherwise as many as it holds.
+        MixParameters(
+          expectReply: Opt.some(true),
+          numSurbs: Opt.some(byte(min(4, MaxSurbsPerMessage))),
+        ),
       )
       .expect("could not build connection")
     defer:

@@ -10,9 +10,10 @@
 
 import std/[sequtils, sets]
 import chronicles, chronos, results
-import libp2p/crypto/[crypto, curve25519]
+import libp2p/crypto/crypto
 import nimcrypto/utils # burnMem
-import ./[curve25519, mix_keys, tag_manager]
+import ./[mix_keys, tag_manager]
+import ./pq/kem
 
 logScope:
   topics = "key_rotation"
@@ -135,11 +136,16 @@ func isTagSeen*(key: MixKey, tag: Tag): bool =
 func isReplayTableFull*(key: MixKey): bool =
   key.tags.len >= key.capacity
 
-proc multiply*(key: MixKey, point: FieldElement): Result[FieldElement, string] =
-  ## point multiplied by this key's private scalar (X25519).
+proc decapsulate*(
+    key: MixKey, ciphertext: MixCiphertext
+): Result[MixSharedSecret, string] =
+  ## The shared secret that `ciphertext` carries for this key. A ciphertext made
+  ## for another key, or a modified one, is not an error with ML-KEM: it gives a
+  ## pseudorandom secret that depends on the key and the ciphertext (implicit
+  ## rejection). The caller tells the two apart with the packet's MAC.
   if key.destroyed:
     return err("Destroyed mix key")
-  ok(multiplyPointWithSecret(point, key.privateKey))
+  kemDecaps(key.privateKey, ciphertext)
 
 proc addTag*(key: MixKey, tag: Tag): TagInsertStatus =
   ## Tags are never evicted: a removed tag would let its packet be replayed

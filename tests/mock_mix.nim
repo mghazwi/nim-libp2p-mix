@@ -4,7 +4,7 @@
 {.used.}
 
 import chronos, results, sets, sequtils
-import libp2p/[crypto/curve25519, peerid, peerstore, switch, stream/lpstream]
+import libp2p/[peerid, peerstore, switch, stream/lpstream]
 import libp2p_mix
 import libp2p_mix/mix_protocol
 import libp2p_mix/pool
@@ -55,7 +55,7 @@ method buildSurb*(
   # `remove` deletes only the mix key, so the mix key is what comes back. A
   # member with no hop address has no MixPubInfo to keep.
   let mixKeys = mock.switch.peerStore[MixPubKeyBook]
-  var removed: seq[(PeerId, Curve25519Key)]
+  var removed: seq[(PeerId, MixPublicKey)]
   for peerId in mock.nodePool.peerIds():
     if peerId notin keepInPool:
       removed.add((peerId, mixKeys[peerId]))

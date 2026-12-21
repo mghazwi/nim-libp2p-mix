@@ -12,7 +12,6 @@ import libp2p/[connmanager, muxers/muxer, peeraddrpolicy, stream/connection]
 import libp2p_mix
 import libp2p_mix/mix_protocol
 import libp2p_mix/spam_protection
-import libp2p_mix/curve25519
 import libp2p_mix/delay_strategy
 import libp2p_mix/mix_metrics
 

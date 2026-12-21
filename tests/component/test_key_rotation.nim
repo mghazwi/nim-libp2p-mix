@@ -6,7 +6,7 @@
 import chronos, results, sequtils
 import libp2p/[protocols/ping, switch]
 import libp2p_mix
-import libp2p_mix/[curve25519, delay_strategy, key_rotation, mix_protocol, surb_store]
+import libp2p_mix/[mix_keys, delay_strategy, key_rotation, mix_protocol, surb_store]
 
 import ../tools/[lifecycle, unittest, crypto]
 import ../utils
@@ -66,10 +66,10 @@ proc fastRotationConfig(): KeyRotationConfig =
     )
     .expect("fast rotation config")
 
-proc firstKeys(rings: seq[MixKeyRing]): seq[Opt[FieldElement]] =
+proc firstKeys(rings: seq[MixKeyRing]): seq[Opt[MixPublicKey]] =
   rings.mapIt(it.currentPublicKey())
 
-proc allRotated(rings: seq[MixKeyRing], first: seq[Opt[FieldElement]]): bool =
+proc allRotated(rings: seq[MixKeyRing], first: seq[Opt[MixPublicKey]]): bool =
   for i, ring in rings:
     if ring.currentPublicKey() == first[i]:
       return false

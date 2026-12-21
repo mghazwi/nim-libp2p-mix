@@ -229,4 +229,9 @@ proc toConnection*(
     else:
       warn "no destination read behavior for codec", codec
 
+  if params.expectReply.get(false):
+    # Fail here rather than at the first write: this build may have no room
+    # for SURBs in a message.
+    ?checkSurbCapacity(int(params.numSurbs.get(DefaultSurbs)))
+
   ok(MixEntryConnection.new(srcMix, destination, codec, params))

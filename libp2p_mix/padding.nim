@@ -4,7 +4,6 @@
 import ./serialization
 import results, stew/endians2
 
-const PaddingLengthSize = 2
 const DataSize* = MessageSize - PaddingLengthSize
 
 # Padding keeps every Sphinx payload the same size so packets stay

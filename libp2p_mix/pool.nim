@@ -15,14 +15,13 @@ import libp2p/multiaddress
 import libp2p/peeraddrpolicy
 import libp2p/wire
 import libp2p/crypto/crypto
-import libp2p/crypto/curve25519
 import ./[mix_keys, mix_node]
 import ./multiaddr as mix_multiaddr
 
 export mix_node.MixPubInfo
 
 type MixPubKeyBook* = ref object of PeerBook[MixPublicKey]
-  ## Tracks Curve25519 mix public keys per peer. Defined here so the mix
+  ## Tracks mix public keys (KEM keys, see `mix_keys`) per peer. Defined here so the mix
   ## package owns its peer-store extension and libp2p core stays free of
   ## mix-specific types.
 
@@ -130,6 +129,13 @@ proc add*(pool: MixNodePool, info: MixPubInfo) =
   ## Address is added to AddressBook if not already present.
   ## KeyBook is only set if not already present (to avoid overwriting
   ## keys set by the Identify protocol).
+  ##
+  ## A record whose mix key no sender can encapsulate to (see
+  ## `isValidMixPublicKey`) is not added, and it removes the node's previous
+  ## key: every packet built with such a key would fail when it is wrapped.
+  if not info.mixPubKey.isValidMixPublicKey():
+    discard pool.peerStore[MixPubKeyBook].del(info.peerId)
+    return
   pool.peerStore[MixPubKeyBook][info.peerId] = info.mixPubKey
 
   # Add address if not already present.

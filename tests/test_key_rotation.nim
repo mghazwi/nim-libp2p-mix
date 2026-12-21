@@ -5,7 +5,8 @@
 
 import std/[sequtils, sets]
 import chronos
-import libp2p_mix/[curve25519, key_rotation, tag_manager]
+import libp2p_mix/[key_rotation, mix_keys, tag_manager]
+import libp2p_mix/pq/kem
 import ./tools/[unittest, crypto]
 
 let start = Moment.init(1_000_000, Second)
@@ -16,12 +17,12 @@ proc makeTag(seed: byte): Tag =
     tag[i] = byte((int(seed) * 32 + i) mod 256)
   tag
 
-proc recordKeys(published: ref seq[FieldElement]): KeyHandler =
-  return proc(publicKey: FieldElement) {.gcsafe, raises: [].} =
+proc recordKeys(published: ref seq[MixPublicKey]): KeyHandler =
+  return proc(publicKey: MixPublicKey) {.gcsafe, raises: [].} =
     published[].add(publicKey)
 
-proc publicKeys(keys: seq[MixKey]): seq[FieldElement] =
-  var publics: seq[FieldElement]
+proc publicKeys(keys: seq[MixKey]): seq[MixPublicKey] =
+  var publics: seq[MixPublicKey]
   for key in keys:
     publics.add(key.publicKey)
   publics
@@ -51,12 +52,12 @@ suite "Mix Key Ring":
   var
     config: KeyRotationConfig
     ring: MixKeyRing
-    published: ref seq[FieldElement]
+    published: ref seq[MixPublicKey]
 
   setup:
     config = KeyRotationConfig.init().expect("default config")
     ring = MixKeyRing.new(config, rng(), replayTableCapacity = 16)
-    published = new seq[FieldElement]
+    published = new seq[MixPublicKey]
     ring.setKeyHandler(recordKeys(published))
 
   template rotations(n: int): Moment =
@@ -132,28 +133,48 @@ suite "Mix Key Ring":
     ring.update(rotations(4) - 1.nanoseconds)
     check published[].len == 2
 
-  test "a destroyed key refuses to multiply and empties its replay table":
+  test "a destroyed key refuses to decapsulate and empties its replay table":
     ring.update(start)
     let
       key = ring.candidates(start)[0]
-      (_, alpha) = generateKeyPair().expect("generate keypair error")
+      enc = kemEncaps(key.publicKey, rng()).expect("encapsulation")
     check:
-      key.multiply(alpha).isOk
+      key.decapsulate(enc.ciphertext).get() == enc.sharedSecret
       key.addTag(makeTag(1)) == TagAdded
 
     ring.update(rotations(1))
     ring.update(rotations(1) + config.graceWindow)
     check:
       key.isDestroyed
-      key.multiply(alpha).isErr
+      key.decapsulate(enc.ciphertext).isErr
       key.tagCount == 0
       not key.isTagSeen(makeTag(1))
       key.addTag(makeTag(2)) == TagCacheFull
 
+  test "a ciphertext for another key decapsulates to an unrelated secret":
+    ring.update(start)
+    ring.update(rotations(1))
+    let
+      keys = ring.candidates(rotations(1))
+      enc = kemEncaps(keys[1].publicKey, rng()).expect("encapsulation")
+    check keys.len == 2
+    # The key the ciphertext was made for recovers the sender's secret. The
+    # other key does not fail (ML-KEM implicit rejection) but gets another
+    # secret, the same one each time, so it cannot be told from a real one
+    # without the packet MAC.
+    let wrong = keys[0].decapsulate(enc.ciphertext)
+    check keys[1].decapsulate(enc.ciphertext).get() == enc.sharedSecret
+    when KemIsPostQuantum:
+      check wrong.isOk
+    if wrong.isOk:
+      check:
+        wrong.get() != enc.sharedSecret
+        wrong.get() == keys[0].decapsulate(enc.ciphertext).get()
+
   test "a handler set after the first update receives the current key":
     let late = MixKeyRing.new(config, rng(), replayTableCapacity = 16)
     late.update(start)
-    let received = new seq[FieldElement]
+    let received = new seq[MixPublicKey]
     late.setKeyHandler(recordKeys(received))
     check received[] == @[late.currentPublicKey().get()]
 

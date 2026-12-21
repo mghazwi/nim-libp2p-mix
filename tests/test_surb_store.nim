@@ -4,7 +4,7 @@
 {.used.}
 
 import chronos
-import libp2p_mix/[curve25519, delay, serialization, sphinx, surb_store, tag_manager]
+import libp2p_mix/[mix_keys, delay, serialization, sphinx, surb_store, tag_manager]
 import ./tools/[crypto, unittest]
 
 proc makeId(seed: int): SURBIdentifier =
@@ -122,7 +122,7 @@ suite "SURB Store":
   test "wiping credentials makes their reply keys unrecoverable":
     let
       id = makeId(1)
-      (privateKey, publicKey) = generateKeyPair().expect("key pair")
+      (privateKey, publicKey) = generateMixKeyPair(rng()).expect("key pair")
       hop = Hop.init(newSeq[byte](AddrSize))
     var created =
       createSURB([publicKey], [NoDelay], [hop], id, rng()).expectMove("SURB")

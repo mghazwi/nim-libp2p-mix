@@ -9,7 +9,8 @@ import
 import libp2p/stream/connection
 import chronos
 from ./libp2p_mix/serialization import
-  SURB, SURBIdentifier, deserializeSurb, serializeSurb
+  SURB, SURBIdentifier, deserializeSurb, serializeSurb, MessageSize, PacketSize,
+  HeaderSize, SurbSize, MaxSurbsPerMessage
 from ./libp2p_mix/cover_traffic import CoverConf
 from ./libp2p_mix/sphinx import wipe, ReplyCredential, RawSurbReply, identifier
 
@@ -63,6 +64,12 @@ export CoverConf
 
 # Mix key types
 export MixPublicKey, MixPrivateKey, MixPublicKeySize, generateMixKeyPair
+export MixKeySchemeName, isValidMixPublicKey
+
+# Sizes that depend on the KEM (-d:mixKem) and on -d:mixMessageSize /
+# -d:mixSurbCapacity, and the check a caller can make before asking for SURBs.
+export MessageSize, PacketSize, HeaderSize, SurbSize, MaxSurbsPerMessage
+export checkSurbCapacity
 
 # Key rotation exports
 export keyRotationEnabled

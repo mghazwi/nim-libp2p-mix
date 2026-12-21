@@ -3,7 +3,7 @@
 
 {.used.}
 
-import results, std/sequtils
+import results, std/[sequtils, strutils]
 import libp2p_mix/[serialization, delay]
 import ./tools/[unittest]
 
@@ -46,24 +46,29 @@ suite "serialization_tests":
     let routingInfo = RoutingInfo.init(
       Hop.init(newSeq[byte](AddrSize)),
       NoDelay,
-      newSeq[byte](GammaSize),
-      newSeq[byte](((r * (t + 1)) - t) * k),
+      newSeqWith(GammaSize, 0x11'u8),
+      newSeqWith(AlphaSize, 0x22'u8),
+      newSeqWith(RoutingInfoBetaSize, 0x33'u8),
     )
     let serialized = routingInfo.serialize()
-    let suffixLength = (t + 1) * k
+    check serialized.len == BetaSize
+    let suffixLength = RoutingBlockSize
     let suffix = newSeq[byte](suffixLength)
     let deserialized = RoutingInfo.deserialize(serialized & suffix).expect(
         "Failed to deserialize routing info"
       )
     let
-      (hop, delay, gamma, beta) = getRoutingInfo(routingInfo)
-      (dHop, dDelay, dGamma, dBeta) = getRoutingInfo(deserialized)
+      (hop, delay, gamma, ciphertext, beta) = getRoutingInfo(routingInfo)
+      (dHop, dDelay, dGamma, dCiphertext, dBeta) = getRoutingInfo(deserialized)
 
     check:
       hop.get() == dHop.get()
       delay == dDelay
       gamma == dGamma
-      beta == dBeta[0 .. (((r * (t + 1)) - t) * k) - 1]
+      ciphertext == dCiphertext
+      dBeta.len == BetaSize
+      beta == dBeta[0 .. RoutingInfoBetaSize - 1]
+      RoutingInfo.deserialize(serialized).isErr()
 
   test "serialize_and_deserialize_sphinx_packet":
     let
@@ -104,6 +109,12 @@ suite "serialization_tests":
     check surb.serializeSurb().isErr
     check serializeMessageWithSURBs(@[], @[surb]).isErr
     surb = makeSurb(0xAA)
+    surb.header.Alpha.setLen(AlphaSize - 1)
+    check surb.serializeSurb().isErr
+    surb = makeSurb(0xAA)
+    surb.header.Beta.add(0'u8)
+    check surb.serializeSurb().isErr
+    surb = makeSurb(0xAA)
     surb.hop = Hop.init(@[1.byte])
     check surb.serializeSurb().isErr
     surb = makeSurb(0xAA)
@@ -116,30 +127,37 @@ suite "serialization_tests":
       deserializeSurb(newSeq[byte](SurbSize + 1)).isErr()
 
   test "serializeMessageWithSURBs and extractSURBs round-trip":
+    # A SURB holds a whole header, so how many fit depends on the KEM and on
+    # the message size of this build (2 in the classical format's test).
     let
       msg = @[1'u8, 2, 3, 4, 5]
-      surbs = @[makeSurb(0xAA), makeSurb(0xBB)]
+      count = min(2, MaxSurbsPerMessage)
+      surbs = @[makeSurb(0xAA), makeSurb(0xBB)][0 ..< count]
       serialized = serializeMessageWithSURBs(msg, surbs).expect("serialize error")
       (extractedSurbs, extractedMsg) = extractSURBs(serialized).expect("extract error")
 
     check:
-      extractedSurbs.len == 2
+      extractedSurbs.len == count
       extractedMsg == msg
-      extractedSurbs[0].header.Alpha == surbs[0].header.Alpha
-      extractedSurbs[1].header.Alpha == surbs[1].header.Alpha
-      extractedSurbs[0].key == surbs[0].key
-      extractedSurbs[1].key == surbs[1].key
+      serialized.len == SurbLenSize + count * SurbSize + msg.len
+    for i in 0 ..< count:
+      check:
+        extractedSurbs[i].header.Alpha == surbs[i].header.Alpha
+        extractedSurbs[i].header.Beta == surbs[i].header.Beta
+        extractedSurbs[i].header.Gamma == surbs[i].header.Gamma
+        extractedSurbs[i].key == surbs[i].key
 
   test "serializeMessageWithSURBs rejects too many SURBs":
-    let maxSurbs = (MessageSize - SurbLenSize - 1) div SurbSize
+    let maxSurbs = max(0, (MessageSize - SurbLenSize - 1) div SurbSize)
+    check maxSurbs == MaxSurbsPerMessage
     let tooMany = newSeqWith(maxSurbs + 1, makeSurb(0x01))
     let res = serializeMessageWithSURBs(@[], tooMany)
     check:
       res.isErr()
-      res.error == "too many SURBs"
+      res.error.startsWith("too many SURBs")
 
   test "extractSURBs rejects too many declared SURBs":
-    let maxSurbs = (MessageSize - SurbLenSize - 1) div SurbSize
+    let maxSurbs = MaxSurbsPerMessage
     let data = @[byte(maxSurbs + 1)] & newSeq[byte](100)
     let res = extractSURBs(data)
     check:
