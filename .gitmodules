@@ -1,3 +1,6 @@
 [submodule "vendor/mlkem-native"]
 	path = vendor/mlkem-native
 	url = https://github.com/pq-code-package/mlkem-native.git
+[submodule "vendor/highctidh"]
+	path = vendor/highctidh
+	url = https://codeberg.org/vula/highctidh.git

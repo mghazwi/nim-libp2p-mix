@@ -209,7 +209,7 @@ suite "Hop backoff":
       await stopDestNode(plain)
     let peerId = plain.peerInfo.peerId
     let address = plain.peerInfo.addrs[0]
-    let (_, mixPubKey) = generateKeyPair().expect("mix key pair")
+    let (_, mixPubKey) = generateMixKeyPair(rng()).expect("mix key pair")
     nodes[0].nodePool.add(
       MixPubInfo.init(peerId, address, mixPubKey, plain.peerInfo.publicKey.skkey)
     )

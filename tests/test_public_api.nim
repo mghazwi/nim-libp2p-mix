@@ -11,7 +11,7 @@ proc buildKeyRing(rng: Rng): MixKeyRing {.used.} =
   let ring =
     MixKeyRing.new(KeyRotationConfig.init().get(), rng, replayTableCapacity = 16)
   ring.setKeyHandler(
-    proc(publicKey: Curve25519Key) {.gcsafe, raises: [].} =
+    proc(publicKey: MixPublicKey) {.gcsafe, raises: [].} =
       discard
   )
   ring

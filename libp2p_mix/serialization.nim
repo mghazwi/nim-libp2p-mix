@@ -2,7 +2,7 @@
 # Copyright (c) Status Research & Development GmbH
 
 import results
-import ./delay
+import ./[delay, mix_keys]
 
 const
   k* = 16 # Security parameter: MAC tag, integrity prefix and header block unit
@@ -12,14 +12,17 @@ const
     # applies to guessing a tag online).
   r* = 5 # Maximum path length
   t* = 6 # t.k - combined length of next hop address and delay
-  AlphaSize* = 32 # Group element
+  AlphaSize* = MixPublicKeySize
+    # Group element: X25519 u-coordinate (32) || CTIDH curve coefficient
   BetaSize* = ((r * (t + 1)) + 1) * k # bytes
   GammaSize* = 16 # Output of HMAC-SHA-256, truncated to 16 bytes
   HeaderSize* = AlphaSize + BetaSize + GammaSize # Total header size
   AddrSize* = (t * k) - DelaySize # Address size
-  PacketSize* = 4608 # Total packet size (from spec)
-  MessageSize* = PacketSize - HeaderSize - k # Size of the message itself
+  MessageSize* = 3968 # Size of the message itself, as in the classical format
   PayloadSize* = MessageSize + k # Total payload size
+  PacketSize* = HeaderSize + PayloadSize
+    # Total packet size. The classical format has 4608; the header grows by the
+    # size of the CTIDH element in alpha.
   SurbSize* = HeaderSize + AddrSize + SymKeySize
     # Size of a surb packet inside the message payload
   SurbLenSize* = 1 # Size of the field storing the number of surbs

@@ -4,9 +4,9 @@
 import results
 import stew/ctops
 import nimcrypto/utils # burnMem
-import ./[crypto, curve25519, delay, key_rotation, lioness, serialization, tag_manager]
+import
+  ./[crypto, delay, key_rotation, lioness, mix_keys, serialization, tag_manager]
 import libp2p/crypto/crypto
-from libp2p/crypto/curve25519 import random
 
 const PathLength* = 3 # Path length (L)
 const PaddingLength = (((t + 1) * (r - PathLength)) + 1) * k
@@ -27,69 +27,70 @@ type ProcessingStatus* = enum
   InvalidMAC
 
 proc computeAlpha(
-    publicKeys: openArray[FieldElement], rng: Rng
+    publicKeys: openArray[MixPublicKey], rng: Rng
 ): Result[(seq[byte], seq[seq[byte]]), string] =
-  ## Compute alpha, an ephemeral public value. Each mix node uses its private key and 
-  ## alpha to derive a shared session key for that hop. 
-  ## This session key is used to decrypt and process one layer of the packet.
+  ## Compute alpha, an ephemeral public value, and the secret shared with each
+  ## hop. Each mix node uses its private key and the alpha it receives to derive
+  ## the same secret, which is used to decrypt and process one layer of the
+  ## packet, and blinds alpha before passing it on.
+  ##
+  ## With x the ephemeral private key and b_j the blinding factor hop j applies:
+  ##   alpha_0 = x * G                       alpha_i = b_i-1 * alpha_i-1
+  ##   raw_i   = b_i-1 * ... * b_0 * x * P_i
+  ##   s_i     = combine(raw_i, alpha_i)     b_i = deriveBlinder(alpha_i, s_i)
+  ## "*" is the hybrid action (`mix_keys.act`). CTIDH has no way to merge
+  ## several private keys into one before acting, so raw_i costs i + 1 actions:
+  ## L(L+1)/2 + L of them for a path of L hops (9 for L = 3).
 
   if publicKeys.len == 0:
     return err("No public keys provided")
 
   var
     s: seq[seq[byte]] = newSeq[seq[byte]](publicKeys.len)
-    alpha_0: seq[byte]
-    alpha: FieldElement
-    secret: FieldElement
-    blinders: seq[FieldElement] = @[]
-  # The blinders include the ephemeral scalar, so they are wiped too. The
+    alpha: MixPublicKey
+    blinders: seq[MixPrivateKey] = @[]
+  # The blinders include the ephemeral private key, so they are wiped too. The
   # secrets in s are moved out on success and wiped on every early return.
   defer:
-    burnMem(secret)
     for blinder in blinders.mitems:
       burnMem(blinder)
     for hopSecret in s.mitems:
       burnMem(hopSecret)
 
-  var x = FieldElement.random(rng)
-
+  var x = generateMixPrivateKey(rng).valueOr:
+    return err("Ephemeral key generation error: " & error)
   blinders.add(x)
   burnMem(x)
 
+  alpha = mixPublicKey(blinders[0])
+  let alpha_0 = @alpha
+
   for i in 0 ..< publicKeys.len:
-    if publicKeys[i].len != FieldElementSize:
-      return err("Invalid public key size: " & $i)
+    if i > 0:
+      alpha = act(alpha, blinders[i]).valueOr:
+        return err("Alpha blinding error: " & error)
 
-    # Compute alpha, shared secret, and blinder
-    var scalars = [blinders[i]]
+    # A hop key comes from the node directory, so it is checked like any
+    # element received from someone else before private values act on it.
+    var raw = validateMixElement(publicKeys[i]).valueOr:
+      return err("Invalid public key " & $i & ": " & error)
     defer:
-      burnMem(scalars)
-    if i == 0:
-      alpha = multiplyBasePointWithScalars(scalars).valueOr:
-        return err("Multiply base point with scalars error: " & error)
+      burnMem(raw)
+    for blinder in blinders:
+      raw = act(raw, blinder).valueOr:
+        return err("Invalid public key " & $i & ": " & error)
 
-      alpha_0 = fieldElementToBytes(alpha)
-    else:
-      alpha = multiplyPointWithScalars(alpha, scalars)
-
-    # TODO: Optimize point multiplication by multiplying scalars first
-    secret = multiplyPointWithScalars(publicKeys[i], blinders)
-    var
-      secretBytes = fieldElementToBytes(secret)
-      blinderInput = fieldElementToBytes(alpha) & secretBytes
-      blinderHash = sha256_hash(blinderInput)
+    var secret = combineSharedSecret(raw, alpha)
     defer:
-      burnMem(secretBytes)
-      burnMem(blinderInput)
-      burnMem(blinderHash)
+      burnMem(secret)
 
-    var blinder = bytesToFieldElement(blinderHash).valueOr:
-      return err("Error in bytes to field element conversion: " & error)
+    # The last hop does not forward alpha, so it has no blinding factor.
+    if i < publicKeys.len - 1:
+      var blinder = deriveBlinder(alpha, secret)
+      blinders.add(blinder)
+      burnMem(blinder)
 
-    blinders.add(blinder)
-    burnMem(blinder)
-
-    s[i] = secretBytes
+    s[i] = @secret
 
   return ok((alpha_0, move(s)))
 
@@ -250,7 +251,7 @@ proc `=copy`(dst: var ReplyCredential, src: ReplyCredential) {.error.}
 proc `=dup`(src: ReplyCredential): ReplyCredential {.error.}
 
 proc createSURB*(
-    publicKeys: openArray[FieldElement],
+    publicKeys: openArray[MixPublicKey],
     delay: openArray[Delay],
     hops: openArray[Hop],
     id: SURBIdentifier,
@@ -344,7 +345,7 @@ proc recoverSphinxReply*(
 
 proc wrapInSphinxPacket*(
     msg: Message,
-    publicKeys: openArray[FieldElement],
+    publicKeys: openArray[MixPublicKey],
     delay: openArray[Delay],
     hop: openArray[Hop],
     destHop: Hop,
@@ -402,37 +403,62 @@ proc computeTag(sBytes: openArray[byte]): Tag {.raises: [].} =
   ## Compute replay detection tag as H(s) per spec Section 8.6.1 Step 2.
   sha256_hash(sBytes)
 
-proc checkSharedSecret(s: FieldElement): Result[FieldElement, string] {.raises: [].} =
-  # Low-order public inputs collapse X25519 output to zero; reject after multiplication
-  # because that is the point where the subgroup check is observable for X25519.
-  if s.isZeroFieldElement():
-    return err("Invalid alpha: low-order shared secret")
-  ok(s)
+type HopSecret* = object
+  ## The secret a hop shares with the sender of a packet, together with the
+  ## alpha it was derived from. Validating alpha is not free with CTIDH, so a
+  ## secret handed back to `processSphinxPacket` carries the element that was
+  ## validated, and the packet's alpha only has to be compared with it.
+  secret: MixSharedSecret
+  alpha: MixPublicKey
 
-proc computeSharedSecret(
-    alphaFE: FieldElement, privateKey: FieldElement
-): Result[FieldElement, string] {.raises: [].} =
-  checkSharedSecret(multiplyPointWithSecret(alphaFE, privateKey))
+func isUnset(s: HopSecret): bool =
+  var acc = 0'u8
+  for b in s.secret:
+    acc = acc or b
+  acc == 0
+
+proc wipe*(s: var HopSecret) {.raises: [].} =
+  burnMem(s.secret)
+  burnMem(s.alpha)
+
+proc computeHopSecret(
+    alpha: openArray[byte], privateKey: MixPrivateKey
+): Result[HopSecret, string] {.raises: [].} =
+  ## Validate alpha and derive the hop's shared secret from it.
+  let element = validateMixElement(alpha).valueOr:
+    return err("Invalid alpha: " & error)
+  # Low-order X25519 inputs collapse that half of the exchange to zero; `act`
+  # rejects them after the multiplication, where it is observable.
+  let secret = mixSharedSecret(element, privateKey).valueOr:
+    return err("Invalid alpha: " & error)
+  ok(HopSecret(secret: secret, alpha: element))
+
+proc checkAlpha(
+    alpha: openArray[byte], s: HopSecret
+): Result[void, string] {.raises: [].} =
+  ## A supplied secret is only good for the alpha it was derived from: that is
+  ## the element that was validated, and the one that gets blinded.
+  if s.isUnset():
+    return err("Invalid shared secret: not set")
+  if alpha.len != s.alpha.len or not CT.isEqual(alpha, s.alpha):
+    return err("Invalid alpha: shared secret was derived from another alpha")
+  ok()
 
 proc checkReplay*(
-    sphinxPacket: SphinxPacket, privateKey: FieldElement, tm: var TagManager
-): Result[tuple[isReplay: bool, sharedSecret: FieldElement], string] =
+    sphinxPacket: SphinxPacket, privateKey: MixPrivateKey, tm: var TagManager
+): Result[tuple[isReplay: bool, sharedSecret: HopSecret], string] =
   ## Check if a Sphinx packet is a replay without doing full processing.
-  ## Returns (isReplay, sharedSecret) to enable reuse of expensive EC multiplication.
-  ## The tag is not added until MAC verification succeeds in processSphinxPacket.
+  ## Returns (isReplay, sharedSecret) to enable reuse of the expensive key
+  ## agreement. The tag is not added until MAC verification succeeds in
+  ## processSphinxPacket.
   let
     (header, _) = sphinxPacket.get()
     (alpha, _, _) = header.get()
 
-  # Compute shared secret
-  let alphaFE = bytesToAlphaFieldElement(alpha).valueOr:
-    return err("Invalid alpha: " & error)
-
-  let s = computeSharedSecret(alphaFE, privateKey).valueOr:
-    return err(error)
+  let s = ?computeHopSecret(alpha, privateKey)
 
   # Compute tag as H(s) per spec
-  let tag = computeTag(fieldElementToBytes(s))
+  let tag = computeTag(s.secret)
 
   ok((isReplay: isTagSeen(tm, tag), sharedSecret: s))
 
@@ -446,7 +472,7 @@ proc isMacValid(beta, gamma, sBytes: seq[byte]): bool {.raises: [].} =
   gamma.len == expectedMac.len and CT.isEqual(expectedMac, gamma)
 
 proc peelLayer(
-    alpha, beta, payload: seq[byte], alphaFE: FieldElement, sBytes: seq[byte]
+    beta, payload: seq[byte], alphaElement: MixPublicKey, sBytes: seq[byte]
 ): Result[ProcessedSphinxPacket, string] {.raises: [].} =
   ## Remove one layer of an authenticated packet, wiping everything derived from
   ## the shared secret (Mix Key Rotation spec §3.3).
@@ -505,20 +531,22 @@ proc peelLayer(
 
     let (address, delay, gamma_prime, beta_prime) = routingInfo.getRoutingInfo()
 
-    # Compute alpha
-    var blinderInput = alpha & sBytes
+    # Blind alpha for the next hop. alphaElement was validated before the
+    # secret was derived from it, so the action needs no second validation.
+    var secret: MixSharedSecret
+    doAssert sBytes.len == secret.len
+    copyMem(addr secret[0], unsafeAddr sBytes[0], secret.len)
+    var blinder = deriveBlinder(alphaElement, secret)
     defer:
-      burnMem(blinderInput)
-    var blinder = bytesToFieldElement(sha256_hash(blinderInput)).valueOr:
-      return err("Error in bytes to field element conversion: " & error)
-    defer:
+      burnMem(secret)
       burnMem(blinder)
 
-    let alpha_prime = multiplyPointWithSecret(alphaFE, blinder)
+    let alpha_prime = act(alphaElement, blinder).valueOr:
+      return err("Alpha blinding error: " & error)
 
     # Serialize sphinx packet
     let sphinxPkt = SphinxPacket.init(
-      Header.init(fieldElementToBytes(alpha_prime), beta_prime, gamma_prime),
+      Header.init(@alpha_prime, beta_prime, gamma_prime),
       delta_prime,
     )
 
@@ -533,8 +561,8 @@ proc peelLayer(
 
 proc peelLayerIfNew(
     tagStatus: TagInsertStatus,
-    alpha, beta, payload: seq[byte],
-    alphaFE: FieldElement,
+    beta, payload: seq[byte],
+    alphaElement: MixPublicKey,
     sBytes: seq[byte],
 ): Result[ProcessedSphinxPacket, string] {.raises: [].} =
   ## Peel the layer only when the packet's tag was newly stored.
@@ -544,31 +572,32 @@ proc peelLayerIfNew(
   of TagCacheFull:
     ok(ProcessedSphinxPacket(status: ReplayCacheFull))
   of TagAdded:
-    peelLayer(alpha, beta, payload, alphaFE, sBytes)
+    peelLayer(beta, payload, alphaElement, sBytes)
 
 proc processSphinxPacket*(
     sphinxPacket: SphinxPacket,
-    privateKey: FieldElement,
+    privateKey: MixPrivateKey,
     tm: var TagManager,
-    sharedSecret: Opt[FieldElement] = Opt.none(FieldElement),
+    sharedSecret: Opt[HopSecret] = Opt.none(HopSecret),
 ): Result[ProcessedSphinxPacket, string] {.raises: [].} =
   let
     (header, payload) = sphinxPacket.get()
     (alpha, beta, gamma) = header.get()
 
-  # Validate alpha encoding even when sharedSecret is supplied; alpha still
-  # drives MAC and blinding.
-  let alphaFE = bytesToAlphaFieldElement(alpha).valueOr:
-    return err("Invalid alpha: " & error)
+  # Alpha drives the blinding, so it is validated here unless the supplied
+  # secret was derived from this very alpha (which validated it).
+  var s: HopSecret
+  defer:
+    s.wipe()
+  if sharedSecret.isSome:
+    s = sharedSecret.get()
+    ?checkAlpha(alpha, s)
+  else:
+    s = ?computeHopSecret(alpha, privateKey)
 
-  let s = sharedSecret.valueOr:
-    computeSharedSecret(alphaFE, privateKey).valueOr:
-      return err(error)
-
-  if s.isZeroFieldElement():
-    return err("Invalid alpha: low-order shared secret")
-
-  let sBytes = fieldElementToBytes(s)
+  var sBytes = @(s.secret)
+  defer:
+    burnMem(sBytes)
 
   # Compute tag as H(s) per spec Section 8.6.1 Step 2
   let tag = computeTag(sBytes)
@@ -581,7 +610,7 @@ proc processSphinxPacket*(
     return ok(ProcessedSphinxPacket(status: InvalidMAC))
 
   # Atomically add the replay tag only after authentication succeeds.
-  peelLayerIfNew(tm.tryAddTag(tag), alpha, beta, payload, alphaFE, sBytes)
+  peelLayerIfNew(tm.tryAddTag(tag), beta, payload, s.alpha, sBytes)
 
 type
   KeyMatchStatus* = enum
@@ -594,7 +623,7 @@ type
     case status*: KeyMatchStatus
     of KeyMatched:
       key*: MixKey
-      sharedSecret: FieldElement
+      sharedSecret: HopSecret
     else:
       discard
 
@@ -611,15 +640,17 @@ proc matchKey*(
     (header, _) = sphinxPacket.get()
     (alpha, beta, gamma) = header.get()
 
-  let alphaFE = bytesToAlphaFieldElement(alpha).valueOr:
+  # Validated once, whatever the number of candidate keys. Each candidate
+  # then costs one key agreement (a CTIDH action).
+  let alphaElement = validateMixElement(alpha).valueOr:
     return err("Invalid alpha: " & error)
 
   for key in candidates:
     if key.isDestroyed:
       continue
-    var secret = checkSharedSecret(?key.multiply(alphaFE)).valueOr:
-      return err(error)
-    var sBytes = fieldElementToBytes(secret)
+    var secret = key.sharedSecret(alphaElement).valueOr:
+      return err("Invalid alpha: " & error)
+    var sBytes = @secret
     defer:
       burnMem(secret)
       burnMem(sBytes)
@@ -629,14 +660,20 @@ proc matchKey*(
     if isMacValid(beta, gamma, sBytes):
       if key.isReplayTableFull:
         return ok(KeyMatch(status: KeyTableFull))
-      return ok(KeyMatch(status: KeyMatched, key: key, sharedSecret: secret))
+      return ok(
+        KeyMatch(
+          status: KeyMatched,
+          key: key,
+          sharedSecret: HopSecret(secret: secret, alpha: alphaElement),
+        )
+      )
   ok(KeyMatch(status: NoKeyMatched))
 
 proc wipe*(match: var KeyMatch) {.raises: [].} =
   ## Wipe the shared secret of a match that is not processed, and reset it to
   ## NoKeyMatched (Mix Key Rotation spec §3.3).
   if match.status == KeyMatched:
-    burnMem(match.sharedSecret)
+    match.sharedSecret.wipe()
   match = KeyMatch(status: NoKeyMatched)
 
 proc processSphinxPacket*(
@@ -648,7 +685,7 @@ proc processSphinxPacket*(
   if match.status != KeyMatched:
     return err("Unmatched packet: " & $match.status)
   defer:
-    burnMem(match.sharedSecret)
+    match.sharedSecret.wipe()
     match = KeyMatch(status: NoKeyMatched)
 
   let
@@ -656,14 +693,11 @@ proc processSphinxPacket*(
     (alpha, beta, gamma) = header.get()
     key = match.key
 
-  let alphaFE = bytesToAlphaFieldElement(alpha).valueOr:
-    return err("Invalid alpha: " & error)
-
   # The key can be destroyed between matchKey and this call.
   if key.isDestroyed:
     return err("Destroyed mix key")
 
-  var sBytes = fieldElementToBytes(match.sharedSecret)
+  var sBytes = @(match.sharedSecret.secret)
   defer:
     burnMem(sBytes)
 
@@ -671,4 +705,11 @@ proc processSphinxPacket*(
   if not isMacValid(beta, gamma, sBytes):
     return ok(ProcessedSphinxPacket(status: InvalidMAC))
 
-  peelLayerIfNew(key.addTag(computeTag(sBytes)), alpha, beta, payload, alphaFE, sBytes)
+  # The MAC does not cover alpha. The match holds the alpha that was validated
+  # and that the secret was derived from; the packet must carry that one, since
+  # it is the element that gets blinded.
+  ?checkAlpha(alpha, match.sharedSecret)
+
+  peelLayerIfNew(
+    key.addTag(computeTag(sBytes)), beta, payload, match.sharedSecret.alpha, sBytes
+  )

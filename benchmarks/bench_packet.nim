@@ -25,9 +25,13 @@ import ../libp2p_mix/pq/kem
 # Format adapter: the only section a packet-format branch should need to edit.
 # ---------------------------------------------------------------------------
 
+import ../libp2p_mix/curve25519
+import ../libp2p_mix/pq/ctidh
+from libp2p/crypto/curve25519 import Curve25519Key, random, public
+
 const
-  FormatName = "sphinx-nike" ## packet format of this branch
-  KeyScheme = MixKeySchemeName ## public-key scheme the format is built with
+  FormatName = "sphinx-nike-hybrid" ## packet format of this branch
+  KeyScheme = "x25519+" & CtidhName ## public-key scheme the format is built with
   HopCount = PathLength ## hops in a path (L)
   MaxHops = r ## maximum path length the header is padded for
   BenchHeaderSize = HeaderSize
@@ -35,7 +39,66 @@ const
   BenchMessageSize = MessageSize ## application bytes one packet carries
   BenchSurbSize = SurbSize ## one SURB as embedded in a payload
   BenchPublicKeySize = MixPublicKeySize ## what a node publishes per mix key
-  FormatNotes: seq[string] = @[]
+
+proc primitiveNotes(): seq[string] =
+  ## The cost of the primitives the packet times are made of, measured in this
+  ## same build (medians, microseconds; BENCH_PRIM_ITERS iterations, default 15).
+  let
+    iters = parseInt(getEnv("BENCH_PRIM_ITERS", "15"))
+    rng = newRng()
+  proc median(samples: var seq[float]): string =
+    samples.sort()
+    formatFloat(samples[samples.len div 2], ffDecimal, 1)
+  template sample(samples: var seq[float], body: untyped) =
+    let t0 = getMonoTime()
+    body
+    samples.add(float((getMonoTime() - t0).inNanoseconds) / 1000.0)
+
+  var keygenT, publicT, actionT, validateT, blindDeriveT, blindT, x25519T: seq[float]
+  var seed: CtidhSeed
+  rng.generate(seed)
+  let
+    peer = CtidhPrivateKey.generate(seed)
+    peerPublic = peer.public()
+    hybridPublic = generateMixKeyPair(rng).expect("keygen").publicKey
+  var secret: MixSharedSecret
+  for i in 0 ..< iters:
+    rng.generate(seed)
+    var sk: CtidhPrivateKey
+    sample(keygenT):
+      sk = CtidhPrivateKey.generate(seed)
+    var pk: CtidhPublicKey
+    sample(publicT):
+      pk = sk.public()
+    sample(actionT):
+      discard actionUnchecked(peerPublic, sk)
+    sample(validateT):
+      doAssert pk.isValid()
+    rng.generate(secret)
+    var blinder: MixPrivateKey
+    sample(blindDeriveT):
+      blinder = deriveBlinder(hybridPublic, secret)
+    sample(blindT):
+      discard act(hybridPublic, blinder).expect("blind")
+    let
+      scalar = Curve25519Key.random(rng)
+      point = public(Curve25519Key.random(rng))
+    sample(x25519T):
+      discard multiplyPointWithSecret(point, scalar)
+
+  @[
+    "ctidh backend: " & ctidhBackendName() & ", field size " & $CtidhBits &
+      " bits, untuned velusqrt steps",
+    "primitives_us (median of " & $iters & "): ctidh_private_keygen_seeded=" &
+      median(keygenT) & " ctidh_public_key=" & median(publicT) & " ctidh_group_action=" &
+      median(actionT) & " ctidh_validate=" & median(validateT) &
+      " blinder_derivation=" & median(blindDeriveT) & " hybrid_blind(x25519+ctidh)=" &
+      median(blindT) & " x25519_scalarmult=" & median(x25519T),
+    "mix_keygen is a full hybrid key pair (1 ctidh action); wrap and surb_create are 9 ctidh actions + 3 validations for 3 hops; an intermediate hop is 1 validation + 2 actions; the exit hop is 1 validation + 1 action",
+    "kem_reference is the unrelated KEM layer of pq/base, not used by this format",
+  ]
+
+let FormatNotes = primitiveNotes()
 
 type Path = object
   privateKeys: seq[MixPrivateKey]

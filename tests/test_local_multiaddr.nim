@@ -7,13 +7,13 @@ import chronos, results, sequtils
 import libp2p/[multiaddress, peerid, switch]
 import
   libp2p_mix/[
-    mix_protocol, mix_node, sphinx, serialization, multiaddr, tag_manager, curve25519,
+    mix_protocol, mix_node, sphinx, serialization, multiaddr, tag_manager, mix_keys,
     delay_strategy,
   ]
 import ./tools/[unittest, crypto, lifecycle]
 import ./utils
 
-proc privKeyFor(infos: seq[MixNodeInfo], peerId: PeerId): FieldElement =
+proc privKeyFor(infos: seq[MixNodeInfo], peerId: PeerId): MixPrivateKey =
   for info in infos:
     if info.peerId == peerId:
       return info.mixPrivKey

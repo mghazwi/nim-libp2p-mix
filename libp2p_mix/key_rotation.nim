@@ -10,9 +10,9 @@
 
 import std/[sequtils, sets]
 import chronicles, chronos, results
-import libp2p/crypto/[crypto, curve25519]
+import libp2p/crypto/crypto
 import nimcrypto/utils # burnMem
-import ./[curve25519, mix_keys, tag_manager]
+import ./[mix_keys, tag_manager]
 
 logScope:
   topics = "key_rotation"
@@ -135,11 +135,14 @@ func isTagSeen*(key: MixKey, tag: Tag): bool =
 func isReplayTableFull*(key: MixKey): bool =
   key.tags.len >= key.capacity
 
-proc multiply*(key: MixKey, point: FieldElement): Result[FieldElement, string] =
-  ## point multiplied by this key's private scalar (X25519).
+proc sharedSecret*(
+    key: MixKey, alpha: MixPublicKey
+): Result[MixSharedSecret, string] =
+  ## The Sphinx secret this key shares with the sender of `alpha`, which MUST
+  ## have passed `validateMixElement`.
   if key.destroyed:
     return err("Destroyed mix key")
-  ok(multiplyPointWithSecret(point, key.privateKey))
+  mixSharedSecret(alpha, key.privateKey)
 
 proc addTag*(key: MixKey, tag: Tag): TagInsertStatus =
   ## Tags are never evicted: a removed tag would let its packet be replayed

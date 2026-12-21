@@ -494,7 +494,7 @@ type PacketKey = object
   of true:
     match: KeyMatch
   of false:
-    sharedSecret: FieldElement
+    sharedSecret: HopSecret
 
 proc checkPacketKey(
     mixProto: MixProtocol, sphinxPacket: SphinxPacket

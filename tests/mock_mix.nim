@@ -55,7 +55,7 @@ method buildSurb*(
   # `remove` deletes only the mix key, so the mix key is what comes back. A
   # member with no hop address has no MixPubInfo to keep.
   let mixKeys = mock.switch.peerStore[MixPubKeyBook]
-  var removed: seq[(PeerId, Curve25519Key)]
+  var removed: seq[(PeerId, MixPublicKey)]
   for peerId in mock.nodePool.peerIds():
     if peerId notin keepInPool:
       removed.add((peerId, mixKeys[peerId]))

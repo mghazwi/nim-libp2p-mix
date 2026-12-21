@@ -66,10 +66,10 @@ proc fastRotationConfig(): KeyRotationConfig =
     )
     .expect("fast rotation config")
 
-proc firstKeys(rings: seq[MixKeyRing]): seq[Opt[FieldElement]] =
+proc firstKeys(rings: seq[MixKeyRing]): seq[Opt[MixPublicKey]] =
   rings.mapIt(it.currentPublicKey())
 
-proc allRotated(rings: seq[MixKeyRing], first: seq[Opt[FieldElement]]): bool =
+proc allRotated(rings: seq[MixKeyRing], first: seq[Opt[MixPublicKey]]): bool =
   for i, ring in rings:
     if ring.currentPublicKey() == first[i]:
       return false
