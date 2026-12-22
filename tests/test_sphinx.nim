@@ -6,8 +6,7 @@
 import random, results
 import chronos
 import libp2p/crypto/crypto
-import
-  libp2p_mix/[key_rotation, mix_keys, serialization, sphinx, tag_manager, delay]
+import libp2p_mix/[key_rotation, mix_keys, serialization, sphinx, tag_manager, delay]
 import libp2p_mix/pq/kem
 from libp2p_mix/crypto import aes_ctr, kdf, kdfIv
 import ./tools/[unittest, crypto]
@@ -550,9 +549,8 @@ suite "Sphinx Tests":
     let second = checkReplay(malleated, privateKeys[0], tm).expect("checkReplay error")
     check:
       not second.isReplay
-      processSphinxPacket(
-        malleated, privateKeys[0], tm, Opt.some(second.sharedSecret)
-      ).isRejected()
+      processSphinxPacket(malleated, privateKeys[0], tm, Opt.some(second.sharedSecret))
+        .isRejected()
       tm.len == 1
 
   test "sphinx wrap and process message sizes":
@@ -913,9 +911,8 @@ suite "KEM Sphinx format":
       for i in 0 ..< pathLen:
         let wire = packet.serialize()
         check wire.len == PacketSize
-        let processed = processSphinxPacket(packet, privateKeys[i], tm).expect(
-            "processing error"
-          )
+        let processed =
+          processSphinxPacket(packet, privateKeys[i], tm).expect("processing error")
         if i < pathLen - 1:
           require processed.status == Intermediate
           check:
@@ -945,9 +942,8 @@ suite "KEM Sphinx format":
       var packet = useSURB(built.surb, message)
       for i in 0 ..< pathLen:
         check packet.serialize().len == PacketSize
-        let processed = processSphinxPacket(packet, privateKeys[i], tm).expect(
-            "processing error"
-          )
+        let processed =
+          processSphinxPacket(packet, privateKeys[i], tm).expect("processing error")
         if i < pathLen - 1:
           require processed.status == Intermediate
           packet = SphinxPacket.deserialize(processed.serializedSphinxPacket).expect(
@@ -1017,13 +1013,13 @@ suite "KEM Sphinx format":
       wrapInSphinxPacket(
         message, publicKeys[0 ..< 3], delay[0 ..< 2], hops[0 ..< 3], dest, rng()
       )
-      .isErr()
+        .isErr()
       wrapInSphinxPacket(
         message, publicKeys[0 ..< 3], delay[0 ..< 3], hops[0 ..< 2], dest, rng()
       )
-      .isErr()
+        .isErr()
       createSURB(publicKeys[0 ..< 3], delay[0 ..< 2], hops[0 ..< 3], randomI(), rng())
-      .isErr()
+        .isErr()
       wrapInSphinxPacket(
         message[0 ..< MessageSize - 1],
         publicKeys[0 ..< 3],
@@ -1032,7 +1028,7 @@ suite "KEM Sphinx format":
         dest,
         rng(),
       )
-      .isErr()
+        .isErr()
 
   test "an invalid mix public key is an error, not a crash":
     var (message, _, publicKeys, delay, hops, dest) = createDummyData()
@@ -1057,7 +1053,8 @@ suite "KEM Sphinx format":
       processSphinxPacket(shortAlpha, privateKeys[0], tm).isErr()
       checkReplay(shortAlpha, privateKeys[0], tm).isErr()
 
-    let longAlpha = SphinxPacket.init(Header.init(alpha & @[0'u8], beta, gamma), payload)
+    let longAlpha =
+      SphinxPacket.init(Header.init(alpha & @[0'u8], beta, gamma), payload)
     check processSphinxPacket(longAlpha, privateKeys[0], tm).isErr()
 
     let shortBeta =

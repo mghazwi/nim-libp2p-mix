@@ -365,7 +365,7 @@ Differences from NIKE Sphinx that I can identify. None of this is a proof.
 
 `benchmarks/bench_packet.nim`, release build, 1000 iterations, medians in
 microseconds on one core, `L = 3`, `r = 5`. Raw JSON:
-`/home/user/work/results/kem-sphinx-<kem>.json` (default message size) and
+`benchmarks/results/kem-sphinx-<kem>.json` (default message size) and
 `kem-sphinx-<kem>-msg3968.json` (forward-only for the post-quantum KEMs).
 `base` is the classical format on `pq/base` measured on the same machine.
 

@@ -178,7 +178,6 @@ suite "Mix Protocol - Node Failures":
       check (await incoming.get().wait(10.seconds)) == payload
       check (await incoming.get().wait(10.seconds)) == payload
       check mock.surbCredsLen == 0
-
   else:
     asyncTest "multiple SURBs - refused when a message holds only one (needs -d:mixSurbCapacity=2)":
       let (nodes, mock) = await setupMixNodesWithMock(

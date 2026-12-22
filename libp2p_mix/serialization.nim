@@ -51,8 +51,7 @@ const
 func autoMessageSize(surbs: int): int {.compileTime.} =
   ## Smallest multiple of AutoSizeStep, and at least ClassicMessageSize, that
   ## holds the padding prefix, `surbs` embedded SURBs and AutoSizeMinData bytes.
-  let needed =
-    PaddingLengthSize + SurbLenSize + (surbs * SurbSize) + AutoSizeMinData
+  let needed = PaddingLengthSize + SurbLenSize + (surbs * SurbSize) + AutoSizeMinData
   max(ClassicMessageSize, ((needed + AutoSizeStep - 1) div AutoSizeStep) * AutoSizeStep)
 
 when mixMaxHops < 1 or mixMaxHops > 16:
@@ -62,7 +61,10 @@ when mixSurbCapacity < 0 or mixSurbCapacity > 255:
 
 const
   MessageSize* =
-    if mixMessageSize != 0: mixMessageSize else: autoMessageSize(mixSurbCapacity)
+    if mixMessageSize != 0:
+      mixMessageSize
+    else:
+      autoMessageSize(mixSurbCapacity)
     ## Application bytes per packet. The classical format has 3968. A SURB holds
     ## a whole header, which with a post-quantum KEM is larger than that, so by
     ## default the message is sized to hold `mixSurbCapacity` SURBs (default 1)
@@ -77,9 +79,10 @@ const
 when MessageSize < 256:
   {.error: "-d:mixMessageSize must be at least 256".}
 when MessageSize - PaddingLengthSize > 65535:
-  {.error:
-    "-d:mixMessageSize (or the size derived from -d:mixSurbCapacity) is too " &
-    "large: the padding length prefix is 16 bits, so at most 65537"
+  {.
+    error:
+      "-d:mixMessageSize (or the size derived from -d:mixSurbCapacity) is too " &
+      "large: the padding length prefix is 16 bits, so at most 65537"
   .}
 when RoutingBlockSize mod 16 != 0 or BetaSize mod 16 != 0:
   {.error: "header blocks must be multiples of the AES block size".}
@@ -198,9 +201,7 @@ proc init*(
   return
     T(Addr: address, Delay: delay, Gamma: gamma, Ciphertext: ciphertext, Beta: beta)
 
-proc getRoutingInfo*(
-    info: RoutingInfo
-): (Hop, Delay, seq[byte], seq[byte], seq[byte]) =
+proc getRoutingInfo*(info: RoutingInfo): (Hop, Delay, seq[byte], seq[byte], seq[byte]) =
   (info.Addr, info.Delay, info.Gamma, info.Ciphertext, info.Beta)
 
 proc serialize*(info: RoutingInfo): seq[byte] =

@@ -134,8 +134,7 @@ suite "mix_message_tests":
     # Max SURBs that fit in payload:
     # (total size - codec overhead - SURB count byte) / SURB size
     let codecOverhead = MixMessage.init(@[], codec).serialize().len
-    let maxSurbs =
-      uint8(max(0, (DataSize - codecOverhead - SurbLenSize) div SurbSize))
+    let maxSurbs = uint8(max(0, (DataSize - codecOverhead - SurbLenSize) div SurbSize))
     check:
       getMaxMessageSizeForCodec(codec, maxSurbs).isOk
       getMaxMessageSizeForCodec(codec, maxSurbs + 1).isErr
@@ -210,8 +209,9 @@ suite "mix_message_tests":
     test "a send larger than the capacity fails before any peer selection":
       # The pool is empty, so a peer selection would fail with its own error.
       let info = MixNodeInfo.generateRandom(0, rng())
-      let mix =
-        MixProtocol.new(info, createSwitch(info.multiAddr, Opt.some(info.libp2pPrivKey)))
+      let mix = MixProtocol.new(
+        info, createSwitch(info.multiAddr, Opt.some(info.libp2pPrivKey))
+      )
       waitFor mix.start()
       defer:
         waitFor mix.stop()
@@ -235,8 +235,9 @@ suite "mix_message_tests":
       # The pool is empty, so a send that passes the size check fails at the peer
       # selection with LOW_MIX_POOL.
       let info = MixNodeInfo.generateRandom(0, rng())
-      let mix =
-        MixProtocol.new(info, createSwitch(info.multiAddr, Opt.some(info.libp2pPrivKey)))
+      let mix = MixProtocol.new(
+        info, createSwitch(info.multiAddr, Opt.some(info.libp2pPrivKey))
+      )
       waitFor mix.start()
       defer:
         waitFor mix.stop()

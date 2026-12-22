@@ -87,9 +87,7 @@ suite "MixNodePool Tests":
     check not badKey.isValidMixPublicKey()
 
     let other = mixNodes[1].toMixPubInfo()
-    pool.add(
-      MixPubInfo.init(other.peerId, other.multiAddr, badKey, other.libp2pPubKey)
-    )
+    pool.add(MixPubInfo.init(other.peerId, other.multiAddr, badKey, other.libp2pPubKey))
     check:
       pool.len == 1
       pool.get(other.peerId).isNone

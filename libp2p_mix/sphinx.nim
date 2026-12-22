@@ -10,8 +10,7 @@
 import results
 import stew/ctops
 import nimcrypto/utils # burnMem
-import
-  ./[crypto, delay, key_rotation, lioness, mix_keys, serialization, tag_manager]
+import ./[crypto, delay, key_rotation, lioness, mix_keys, serialization, tag_manager]
 import ./pq/kem
 import libp2p/crypto/crypto
 
@@ -273,9 +272,7 @@ proc createSURB*(
   let alpha_0 = ciphertexts[0]
 
   # Compute beta and gamma
-  let (beta_0, gamma_0) = computeBetaGamma(
-    s, ciphertexts, hops, delay, Hop(), id, rng
-  ).valueOr:
+  let (beta_0, gamma_0) = computeBetaGamma(s, ciphertexts, hops, delay, Hop(), id, rng).valueOr:
     return err("Error in beta and gamma generation: " & error)
 
   # Generate key
@@ -414,7 +411,9 @@ proc computeTag(sBytes: openArray[byte]): Tag {.raises: [].} =
   ## any other ciphertext gives an unrelated one.
   sha256_hash(sBytes)
 
-proc toCiphertext(alpha: openArray[byte]): Result[MixCiphertext, string] {.raises: [].} =
+proc toCiphertext(
+    alpha: openArray[byte]
+): Result[MixCiphertext, string] {.raises: [].} =
   ## The header's first element as a KEM ciphertext. Only its size can be
   ## checked here: every byte string of the right size is a ciphertext that
   ## decapsulates to something.
@@ -541,9 +540,8 @@ proc peelLayer(
     # The next header starts with the ciphertext the sender made for the next
     # hop. Unlike a blinded group element it is unrelated to the one this hop
     # received.
-    let sphinxPkt = SphinxPacket.init(
-      Header.init(alpha_prime, beta_prime, gamma_prime), delta_prime
-    )
+    let sphinxPkt =
+      SphinxPacket.init(Header.init(alpha_prime, beta_prime, gamma_prime), delta_prime)
 
     return ok(
       ProcessedSphinxPacket(

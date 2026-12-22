@@ -45,9 +45,9 @@ const
         "(r-1)*(112+ct) + 128 bytes",
       "message size " & $MessageSize & " bytes (" & (
         if mixMessageSize != 0: "set with -d:mixMessageSize"
-        else: "automatic: smallest multiple of " & $AutoSizeStep & " >= " &
-          $ClassicMessageSize & " holding " & $mixSurbCapacity & " SURB(s) and " &
-          $AutoSizeMinData & " bytes"
+        else:
+        "automatic: smallest multiple of " & $AutoSizeStep & " >= " & $ClassicMessageSize &
+          " holding " & $mixSurbCapacity & " SURB(s) and " & $AutoSizeMinData & " bytes"
       ) & "); classical format has " & $ClassicMessageSize,
     ] & (
       if HasSurbs: newSeq[string]()
