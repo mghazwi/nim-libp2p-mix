@@ -50,9 +50,8 @@ suite "hybrid X25519 + CTIDH mix keys":
       # this hop: its private key on the blinded alpha
       hopRaw = act(alpha1, node.privateKey).expect("act")
       # sender: ephemeral key, then the blinder, on the hop's public key
-      senderRaw = act(act(node.publicKey, sender.privateKey).expect("act"), blinder).expect(
-        "blind"
-      )
+      senderRaw = act(act(node.publicKey, sender.privateKey).expect("act"), blinder)
+        .expect("blind")
     check:
       hopRaw == senderRaw
       validateMixElement(alpha1).isOk()

@@ -5,8 +5,8 @@ import chronicles, chronos, sequtils, results, sets
 import std/[strformat, tables], metrics
 import
   ./[
-    mix_keys, delay, padding, mix_message, mix_node, sphinx, serialization,
-    tag_manager, mix_metrics, exit_layer, multiaddr, exit_connection, spam_protection,
+    mix_keys, delay, padding, mix_message, mix_node, sphinx, serialization, tag_manager,
+    mix_metrics, exit_layer, multiaddr, exit_connection, spam_protection,
     delay_strategy, pool, cover_traffic, surb_store, key_rotation,
   ]
 import libp2p/protocols/protocol

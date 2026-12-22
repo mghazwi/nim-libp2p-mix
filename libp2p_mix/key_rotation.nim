@@ -135,9 +135,7 @@ func isTagSeen*(key: MixKey, tag: Tag): bool =
 func isReplayTableFull*(key: MixKey): bool =
   key.tags.len >= key.capacity
 
-proc sharedSecret*(
-    key: MixKey, alpha: MixPublicKey
-): Result[MixSharedSecret, string] =
+proc sharedSecret*(key: MixKey, alpha: MixPublicKey): Result[MixSharedSecret, string] =
   ## The Sphinx secret this key shares with the sender of `alpha`, which MUST
   ## have passed `validateMixElement`.
   if key.destroyed:

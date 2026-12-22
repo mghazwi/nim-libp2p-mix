@@ -25,9 +25,12 @@ proc addPadding(message: openArray[byte], size: int): seq[byte] =
 proc createDummyData(): (
   Message, seq[MixPrivateKey], seq[MixPublicKey], seq[Delay], seq[Hop], Hop
 ) =
-  let (privateKey1, publicKey1) = generateMixKeyPair(rng()).expect("generate keypair error")
-  let (privateKey2, publicKey2) = generateMixKeyPair(rng()).expect("generate keypair error")
-  let (privateKey3, publicKey3) = generateMixKeyPair(rng()).expect("generate keypair error")
+  let (privateKey1, publicKey1) =
+    generateMixKeyPair(rng()).expect("generate keypair error")
+  let (privateKey2, publicKey2) =
+    generateMixKeyPair(rng()).expect("generate keypair error")
+  let (privateKey3, publicKey3) =
+    generateMixKeyPair(rng()).expect("generate keypair error")
 
   let
     privateKeys = @[privateKey1, privateKey2, privateKey3]
@@ -392,7 +395,8 @@ suite "Sphinx Tests":
     let swapped = SphinxPacket.deserialize(swappedBytes).expect("deserialize error")
 
     check:
-      processSphinxPacket(swapped, privateKeys[0], tm, Opt.some(replay.sharedSecret)).isErr()
+      processSphinxPacket(swapped, privateKeys[0], tm, Opt.some(replay.sharedSecret))
+        .isErr()
       tm.len == 0
 
   test "each hop forwards an alpha that differs in both halves":

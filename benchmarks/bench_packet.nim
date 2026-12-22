@@ -49,6 +49,7 @@ proc primitiveNotes(): seq[string] =
   proc median(samples: var seq[float]): string =
     samples.sort()
     formatFloat(samples[samples.len div 2], ffDecimal, 1)
+
   template sample(samples: var seq[float], body: untyped) =
     let t0 = getMonoTime()
     body
@@ -91,9 +92,9 @@ proc primitiveNotes(): seq[string] =
       " bits, untuned velusqrt steps",
     "primitives_us (median of " & $iters & "): ctidh_private_keygen_seeded=" &
       median(keygenT) & " ctidh_public_key=" & median(publicT) & " ctidh_group_action=" &
-      median(actionT) & " ctidh_validate=" & median(validateT) &
-      " blinder_derivation=" & median(blindDeriveT) & " hybrid_blind(x25519+ctidh)=" &
-      median(blindT) & " x25519_scalarmult=" & median(x25519T),
+      median(actionT) & " ctidh_validate=" & median(validateT) & " blinder_derivation=" &
+      median(blindDeriveT) & " hybrid_blind(x25519+ctidh)=" & median(blindT) &
+      " x25519_scalarmult=" & median(x25519T),
     "mix_keygen is a full hybrid key pair (1 ctidh action); wrap and surb_create are 9 ctidh actions + 3 validations for 3 hops; an intermediate hop is 1 validation + 2 actions; the exit hop is 1 validation + 1 action",
     "kem_reference is the unrelated KEM layer of pq/base, not used by this format",
   ]

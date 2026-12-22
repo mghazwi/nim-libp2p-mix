@@ -4,8 +4,7 @@
 import results
 import stew/ctops
 import nimcrypto/utils # burnMem
-import
-  ./[crypto, delay, key_rotation, lioness, mix_keys, serialization, tag_manager]
+import ./[crypto, delay, key_rotation, lioness, mix_keys, serialization, tag_manager]
 import libp2p/crypto/crypto
 
 const PathLength* = 3 # Path length (L)
@@ -545,10 +544,8 @@ proc peelLayer(
       return err("Alpha blinding error: " & error)
 
     # Serialize sphinx packet
-    let sphinxPkt = SphinxPacket.init(
-      Header.init(@alpha_prime, beta_prime, gamma_prime),
-      delta_prime,
-    )
+    let sphinxPkt =
+      SphinxPacket.init(Header.init(@alpha_prime, beta_prime, gamma_prime), delta_prime)
 
     return ok(
       ProcessedSphinxPacket(
