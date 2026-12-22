@@ -1,5 +1,9 @@
 # libp2p_mix
 
+> **Experimental branch.** This is part of a set of post-quantum experiments
+> (`pq/*` branches). See [docs/post-quantum.md](docs/post-quantum.md) for what
+> each branch does and what was measured. Not for production use.
+
 Reference Nim implementation of the **LIBP2P-MIX** specification (LIP-99) — an
 anonymous routing protocol for [nim-libp2p](https://github.com/vacp2p/nim-libp2p)
 based on the Sphinx packet format with Single Use Reply Blocks (SURBs),

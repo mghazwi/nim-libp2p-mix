@@ -58,9 +58,9 @@ proc benchKeygen(rng: Rng) =
 
 proc benchWrap(path: Path, message: seq[byte], rng: Rng): seq[byte] =
   ## Build one forward packet; returns its wire bytes.
-  wrapInSphinxPacket(
-    message, path.publicKeys, path.delays, path.hops, path.dest, rng
-  ).expect("wrap").serialize()
+  wrapInSphinxPacket(message, path.publicKeys, path.delays, path.hops, path.dest, rng)
+    .expect("wrap")
+    .serialize()
 
 proc benchProcess(
     path: Path, hop: int, wire: seq[byte], tm: var TagManager
@@ -92,8 +92,8 @@ proc benchCreateSurb(path: Path, rng: Rng): BuiltSurb =
   var id: SURBIdentifier
   rng.generate(id)
   var created = createSURB(path.publicKeys, path.delays, path.hops, id, rng).expectMove(
-    "create SURB"
-  )
+      "create SURB"
+    )
   result = BuiltSurb(surb: created.surb)
   result.credential = move(created.credential)
 
@@ -104,7 +104,8 @@ proc benchRecoverReply(built: BuiltSurb, delivered: seq[byte]): seq[byte] =
   recoverSphinxReply(
     built.credential,
     RawSurbReply(identifier: built.credential.identifier, encryptedPayload: delivered),
-  ).expect("recover reply")
+  )
+    .expect("recover reply")
 
 const HasSurbs = true
 
@@ -212,9 +213,11 @@ proc main() =
       "wrap": round2(medianMicros(wrapT)),
       "process_intermediate_hop": round2(medianMicros(middle)),
       "process_exit_hop": round2(medianMicros(exitT)),
-      "surb_create": (if HasSurbs: %round2(medianMicros(surbCreateT)) else: newJNull()),
+      "surb_create": (if HasSurbs: %round2(medianMicros(surbCreateT))
+      else: newJNull()),
       "surb_use": (if HasSurbs: %round2(medianMicros(surbUseT)) else: newJNull()),
-      "surb_recover": (if HasSurbs: %round2(medianMicros(surbRecoverT)) else: newJNull()),
+      "surb_recover":
+        (if HasSurbs: %round2(medianMicros(surbRecoverT)) else: newJNull()),
     },
     "kem_reference": {
       "scheme": KemName,

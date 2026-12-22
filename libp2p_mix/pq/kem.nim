@@ -106,9 +106,7 @@ proc x25519(scalar, point: Curve25519Key): Curve25519Key =
   result = point
   Curve25519.mul(result, scalar)
 
-proc combine(
-    ssM: openArray[byte], ssX, ctX, pkX: Curve25519Key
-): KemSharedSecret =
+proc combine(ssM: openArray[byte], ssX, ctX, pkX: Curve25519Key): KemSharedSecret =
   ## Shared-secret combiner.
   ## - X-Wing: SHA3-256(ss_M || ss_X || ct_X || pk_X || XWingLabel), as in the draft.
   ## - mlkem1024x25519: the same construction with a distinct label.
@@ -202,8 +200,7 @@ proc kemEncapsDerand*(
       return err("invalid ML-KEM public key")
     copyMem(addr res.ciphertext[0], addr ctM[0], MCt)
   when hasX:
-    var
-      ekX, pkX: Curve25519Key
+    var ekX, pkX: Curve25519Key
     copyMem(addr ekX[0], unsafeAddr seed[KemEncapsSeedSize - X], X)
     copyMem(addr pkX[0], unsafeAddr publicKey[MPk], X)
     let ctX = public(ekX)
@@ -258,8 +255,7 @@ proc kemDecaps*(
     if not okM:
       return err("invalid ML-KEM private key")
   when hasX:
-    var
-      skX, pkX, ctX: Curve25519Key
+    var skX, pkX, ctX: Curve25519Key
     copyMem(addr skX[0], unsafeAddr privateKey[MSk], X)
     copyMem(addr pkX[0], unsafeAddr privateKey[MSk + X], X)
     copyMem(addr ctX[0], unsafeAddr ciphertext[MCt], X)

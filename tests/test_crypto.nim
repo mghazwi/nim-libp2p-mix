@@ -34,7 +34,8 @@ suite "cryptographic_functions_tests":
   test "kdf_computation":
     let
       key: seq[byte] = cast[seq[byte]]("thisiskey")
-      expectedKdfHex = "37c9842d37dc404854428a0a3554dcaa778691cfe25aba1efefc97e659f7b973"
+      expectedKdfHex =
+        "37c9842d37dc404854428a0a3554dcaa778691cfe25aba1efefc97e659f7b973"
       expectedKdf = fromHex(expectedKdfHex)
       derivedKey = kdf(key)
 
@@ -76,7 +77,8 @@ suite "cryptographic_functions_tests":
   test "kdf_empty_key":
     let
       emptyKey: array[0, byte] = []
-      expectedKdfHex = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      expectedKdfHex =
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
       expectedKdf = fromHex(expectedKdfHex)
       derivedKey = kdf(emptyKey)
 

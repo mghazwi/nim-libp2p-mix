@@ -71,7 +71,8 @@ suite "KEM (" & KemName & ")":
   when Kem == KemXWing:
     test "X-Wing matches the draft test vectors":
       # draft-connolly-cfrg-xwing-kem, spec/test-vectors.json
-      const vectorsJson = staticRead(currentSourcePath().parentDir() / "vectors" / "xwing.json")
+      const vectorsJson =
+        staticRead(currentSourcePath().parentDir() / "vectors" / "xwing.json")
       let vectors = parseJson(vectorsJson)
       check vectors.len == 3
       for v in vectors:

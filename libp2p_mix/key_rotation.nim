@@ -227,7 +227,8 @@ func currentPublicKey*(ring: MixKeyRing): Opt[MixPublicKey] =
 proc rotate(ring: MixKeyRing, now: Moment) =
   if ring.keys.len > 0:
     ring.keys[0].expiresAt = Opt.some(now + ring.config.graceWindow)
-  var (privateKey, publicKey) = generateMixKeyPair(ring.rng).expect("mix key generation")
+  var (privateKey, publicKey) =
+    generateMixKeyPair(ring.rng).expect("mix key generation")
   let key = MixKey(
     privateKey: privateKey, publicKey: publicKey, capacity: ring.replayTableCapacity
   )
