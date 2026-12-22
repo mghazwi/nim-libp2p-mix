@@ -44,9 +44,8 @@ proc setupSignedNodes(
     result.add(
       SignedNode(
         node: node,
-        signer: MixRecordSigner.generate(mixNodeInfo.libp2pPrivKey, rng()).expect(
-          "signer"
-        ),
+        signer:
+          MixRecordSigner.generate(mixNodeInfo.libp2pPrivKey, rng()).expect("signer"),
         ring: ring,
       )
     )

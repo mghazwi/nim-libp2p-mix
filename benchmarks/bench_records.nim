@@ -67,10 +67,12 @@ proc main() =
   let ctx = @[byte 1, 2, 3]
 
   # A realistic message: the signed part of a record.
-  let signer = MixRecordSigner.generate(SkPrivateKey.random(benchRng), benchRng).expect("signer")
+  let signer =
+    MixRecordSigner.generate(SkPrivateKey.random(benchRng), benchRng).expect("signer")
   let hopAddr = MultiAddress.init("/ip4/203.0.113.7/tcp/4242").tryGet()
   let mixKey = generateMixKeyPair(benchRng).expect("keygen").publicKey
-  let lifetime = uint64(KeyRotationConfig.init().expect("config").recordLifetime.seconds)
+  let lifetime =
+    uint64(KeyRotationConfig.init().expect("config").recordLifetime.seconds)
   let signed = signer.signRecord(mixKey, [hopAddr], lifetime).expect("sign")
   let encoded = signed.encode().expect("encode")
   let msgBody = encoded[0 ..< encoded.len - HybridSignatureSize]
@@ -96,9 +98,11 @@ proc main() =
   # Hybrid signature and the whole record, for this build's scheme.
   var hybridKey = signer.privateKey
   let label = @[byte 1]
-  var hybridSig = hybridSign(hybridKey, signer.publicKey, label, msgBody, benchRng).expect("sign")
+  var hybridSig =
+    hybridSign(hybridKey, signer.publicKey, label, msgBody, benchRng).expect("sign")
   let hybridSignUs = medianMicros(iters):
-    hybridSig = hybridSign(hybridKey, signer.publicKey, label, msgBody, benchRng).expect("sign")
+    hybridSig =
+      hybridSign(hybridKey, signer.publicKey, label, msgBody, benchRng).expect("sign")
   let hybridVerifyUs = medianMicros(iters):
     doAssert hybridVerify(signer.publicKey, label, msgBody, hybridSig).isOk
   hybridKey.clear()

@@ -17,7 +17,8 @@ proc toArr[N: static int](hex: string): array[N, byte] =
     result[i] = bytes[i]
 
 # NIST ACVP vectors (usnistgov/ACVP-Server); see tests/vectors/extract_mldsa_acvp.py.
-const acvpJson = staticRead(currentSourcePath().parentDir() / "vectors" / "mldsa_acvp.json")
+const acvpJson =
+  staticRead(currentSourcePath().parentDir() / "vectors" / "mldsa_acvp.json")
 
 template acvpSuite(
     setName: string,
@@ -73,10 +74,7 @@ template acvpSuite(
         )
         checkpoint("tcId " & $v["tcId"].getInt & ": " & v["reason"].getStr)
         check res == v["testPassed"].getBool
-        if res:
-          accepted.inc
-        else:
-          rejected.inc
+        if res: accepted.inc else: rejected.inc
       check:
         accepted >= 1
         rejected >= 3

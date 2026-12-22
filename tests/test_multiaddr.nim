@@ -125,7 +125,8 @@ suite "Utils tests":
 
   test "malformed PeerId lengths in an address are rejected":
     let peerId = peerIdOf(Secp256k1)
-    let good = multiAddrToBytes(peerId, maddr("/ip4/10.0.0.1/tcp/1234")).expect("encode")
+    let good =
+      multiAddrToBytes(peerId, maddr("/ip4/10.0.0.1/tcp/1234")).expect("encode")
     block: # a length that runs past the field
       var bad = good
       bad[8] = 0x7f

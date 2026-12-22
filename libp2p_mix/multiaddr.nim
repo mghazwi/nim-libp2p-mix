@@ -42,7 +42,9 @@ func wellFormedPeerId(peerId: PeerId): bool =
   ## Whether the PeerId's own length byte gives its length, which is what lets
   ## `bytesToMultiAddr` find where it ends.
   peerId.data.len > MultihashHeaderLen and peerId.data[0] < 0x80 and
-    peerId.data[1] < 0x80 and peerId.data.len == MultihashHeaderLen + int(peerId.data[1])
+    peerId.data[1] < 0x80 and peerId.data.len == MultihashHeaderLen + int(
+    peerId.data[1]
+  )
 
 proc multiAddrToBytes*(
     peerId: PeerId, multiAddr: MultiAddress, allowAnyPeerId: bool = false
@@ -133,7 +135,8 @@ proc bytesToMultiAddr*(bytes: openArray[byte]): MaResult[(PeerId, MultiAddress)]
     rest = bytes[peerId2Offset ..< AddrSize]
     hasRelay = rest.anyIt(it != 0)
     peerId2Len =
-      if hasRelay and rest.len >= MultihashHeaderLen and rest[0] < 0x80 and rest[1] < 0x80:
+      if hasRelay and rest.len >= MultihashHeaderLen and rest[0] < 0x80 and
+          rest[1] < 0x80:
         MultihashHeaderLen + int(rest[1])
       else:
         0

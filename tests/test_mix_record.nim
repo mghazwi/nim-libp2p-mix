@@ -26,9 +26,9 @@ proc newMixKey(): MixPublicKey =
 proc newRecord(
     signer: MixRecordSigner, now = T0, lifetime = Lifetime
 ): SignedMixRecord =
-  signer.signRecord(newMixKey(), [maddr("/ip4/10.0.0.1/tcp/4242")], lifetime, now).expect(
-    "sign record"
-  )
+  signer
+    .signRecord(newMixKey(), [maddr("/ip4/10.0.0.1/tcp/4242")], lifetime, now)
+    .expect("sign record")
 
 proc resign(signer: MixRecordSigner, record: MixRecord): SignedMixRecord =
   ## Sign an arbitrary record body with the signer's keys.
@@ -90,9 +90,8 @@ suite "Signed mix record (" & HybridSigName & ", mix key " & MixKeySchemeName & 
     let signer = newSigner()
     var signed = signer.newRecord()
     signed.signature[5] = signed.signature[5] xor 0x01
-    check signed.verify(T0) == Result[void, MixRecordError].err(
-      RecordBadClassicalSignature
-    )
+    check signed.verify(T0) ==
+      Result[void, MixRecordError].err(RecordBadClassicalSignature)
 
   test "a bad post-quantum signature is rejected":
     let signer = newSigner()
@@ -155,9 +154,8 @@ suite "Signed mix record (" & HybridSigName & ", mix key " & MixKeySchemeName & 
     block:
       var bad = signedA
       bad.record.sigKey.pq = b.publicKey.pq
-      check bad.verify(T0) == Result[void, MixRecordError].err(
-        RecordBadClassicalSignature
-      )
+      check bad.verify(T0) ==
+        Result[void, MixRecordError].err(RecordBadClassicalSignature)
     # ... and also with the ML-DSA half of a signature B made.
     block:
       var bad = signedA
@@ -204,9 +202,8 @@ suite "Signed mix record (" & HybridSigName & ", mix key " & MixKeySchemeName & 
       signed.verify(T0 - DefaultRecordClockSkew).isOk
       signed.verify(T0 - DefaultRecordClockSkew - 1) ==
         Result[void, MixRecordError].err(RecordNotYetValid)
-      signed.verify(T0 - 1, clockSkew = 0) == Result[void, MixRecordError].err(
-        RecordNotYetValid
-      )
+      signed.verify(T0 - 1, clockSkew = 0) ==
+        Result[void, MixRecordError].err(RecordNotYetValid)
       signed.verify(0) == Result[void, MixRecordError].err(RecordNotYetValid)
       signed.verify(high(uint64)) == Result[void, MixRecordError].err(RecordExpired)
 
@@ -286,9 +283,10 @@ suite "Signed mix record (" & HybridSigName & ", mix key " & MixKeySchemeName & 
     let signer = newSigner()
     check:
       signer.signRecord(newMixKey(), [], Lifetime, T0).isErr
-      signer
-      .signRecord(
-        newMixKey(), newSeqWith(MaxRecordAddrs + 1, maddr("/ip4/1.2.3.4/tcp/1")), Lifetime,
+      signer.signRecord(
+        newMixKey(),
+        newSeqWith(MaxRecordAddrs + 1, maddr("/ip4/1.2.3.4/tcp/1")),
+        Lifetime,
         T0,
       ).isErr
     let encoded = signer.newRecord().encode().expect("encode")
@@ -328,8 +326,9 @@ suite "Signed mix record (" & HybridSigName & ", mix key " & MixKeySchemeName & 
     defer:
       key.clear()
     # The previous run signed with a clock far ahead; this run's clock is right.
-    let resumed =
-      MixRecordSigner.new(key, rng(), lastSeqNo = (T0 + 1_000_000) * 1000).expect("signer")
+    let resumed = MixRecordSigner
+      .new(key, rng(), lastSeqNo = (T0 + 1_000_000) * 1000)
+      .expect("signer")
     check resumed.newRecord(now = T0).record.seqNo == (T0 + 1_000_000) * 1000 + 1
     let exhausted =
       MixRecordSigner.new(key, rng(), lastSeqNo = high(uint64)).expect("signer")
@@ -366,9 +365,8 @@ suite "MixNodePool - signed records":
     check:
       pool.addSigned(encoded.toOpenArray(0, encoded.len - 2), T0) ==
         Result[void, MixRecordError].err(RecordMalformed)
-      pool.addSigned(encoded & @[0'u8], T0) == Result[void, MixRecordError].err(
-        RecordMalformed
-      )
+      pool.addSigned(encoded & @[0'u8], T0) ==
+        Result[void, MixRecordError].err(RecordMalformed)
       pool.len == 0
       pool.addSigned(encoded, T0).isOk
       pool.len == 1
@@ -380,10 +378,11 @@ suite "MixNodePool - signed records":
     badPq.signature[HybridSignatureSize - 1] =
       badPq.signature[HybridSignatureSize - 1] xor 0x01
     check:
-      pool.addSigned(badClassical, T0) == Result[void, MixRecordError].err(
-        RecordBadClassicalSignature
+      pool.addSigned(badClassical, T0) ==
+        Result[void, MixRecordError].err(RecordBadClassicalSignature)
+      pool.addSigned(badPq, T0) == Result[void, MixRecordError].err(
+        RecordBadPqSignature
       )
-      pool.addSigned(badPq, T0) == Result[void, MixRecordError].err(RecordBadPqSignature)
       pool.len == 0
       pool.sigKeyPin(signer.peerId).isNone
       peerStore[MixPubKeyBook][signer.peerId] == default(MixPublicKey)
@@ -391,9 +390,8 @@ suite "MixNodePool - signed records":
   test "expired and not yet valid records are not added":
     let signed = signer.newRecord()
     check:
-      pool.addSigned(signed, T0 + Lifetime + 1) == Result[void, MixRecordError].err(
-        RecordExpired
-      )
+      pool.addSigned(signed, T0 + Lifetime + 1) ==
+        Result[void, MixRecordError].err(RecordExpired)
       pool.addSigned(signed, T0 - DefaultRecordClockSkew - 1) ==
         Result[void, MixRecordError].err(RecordNotYetValid)
       pool.len == 0
@@ -421,9 +419,8 @@ suite "MixNodePool - signed records":
       conflicting.verify(T0).isOk
       pool.addSigned(signed, T0).isOk
       pool.addSigned(signed, T0).isOk
-      pool.addSigned(conflicting, T0) == Result[void, MixRecordError].err(
-        RecordSeqConflict
-      )
+      pool.addSigned(conflicting, T0) ==
+        Result[void, MixRecordError].err(RecordSeqConflict)
       pool.get(signer.peerId).expect("in pool").mixPubKey == signed.record.mixPubKey
     # Signatures are randomised, so re-signing the same content also conflicts.
     check pool.addSigned(signer.resign(signed.record), T0) ==
@@ -443,9 +440,8 @@ suite "MixNodePool - signed records":
     check:
       forged.verify(T0 + 10).isOk # a valid record by itself
       pool.addSigned(honest, T0).isOk
-      pool.addSigned(forged, T0 + 10) == Result[void, MixRecordError].err(
-        RecordSigKeyMismatch
-      )
+      pool.addSigned(forged, T0 + 10) ==
+        Result[void, MixRecordError].err(RecordSigKeyMismatch)
       pool.get(signer.peerId).expect("in pool").mixPubKey == honest.record.mixPubKey
       pool.sigKeyPin(signer.peerId) == Opt.some(pinOf(signer.publicKey.pq))
 
@@ -473,9 +469,8 @@ suite "MixNodePool - signed records":
     let impostor = MixRecordSigner.generate(libp2pKey, rng()).expect("signer")
     pool.pinSigKey(signer.peerId, signer.publicKey.pq)
     check:
-      pool.addSigned(impostor.newRecord(), T0) == Result[void, MixRecordError].err(
-        RecordSigKeyMismatch
-      )
+      pool.addSigned(impostor.newRecord(), T0) ==
+        Result[void, MixRecordError].err(RecordSigKeyMismatch)
       pool.len == 0
       pool.addSigned(signer.newRecord(), T0).isOk
       pool.len == 1
@@ -508,9 +503,9 @@ suite "MixNodePool - signed records":
       pool.len == 1
 
   test "a record without an address the mix can use is rejected":
-    let signed = signer.signRecord(newMixKey(), [maddr("/ip6/::1/tcp/4242")], Lifetime, T0).expect(
-        "sign"
-      )
+    let signed = signer
+      .signRecord(newMixKey(), [maddr("/ip6/::1/tcp/4242")], Lifetime, T0)
+      .expect("sign")
     check:
       signed.verify(T0).isOk
       pool.addSigned(signed, T0) == Result[void, MixRecordError].err(RecordNoHopAddress)
@@ -568,9 +563,8 @@ suite "MixNodePool - signed records":
     unsignedInfo.mixPubKey = newMixKey()
     pool.add(unsignedInfo)
     check:
-      pool.tryAdd(unsignedInfo) == Result[void, MixRecordError].err(
-        RecordUnsignedRefused
-      )
+      pool.tryAdd(unsignedInfo) ==
+        Result[void, MixRecordError].err(RecordUnsignedRefused)
       pool.get(signer.peerId).expect("in pool").mixPubKey == signed.record.mixPubKey
       # The same key, for example with another address, is harmless.
       pool.tryAdd(signed.toMixPubInfo()).isOk
@@ -582,9 +576,8 @@ suite "MixNodePool - signed records":
     strictPool.add(@[unsignedInfo])
     check:
       strictPool.requiresSignedRecords
-      strictPool.tryAdd(unsignedInfo) == Result[void, MixRecordError].err(
-        RecordUnsignedRefused
-      )
+      strictPool.tryAdd(unsignedInfo) ==
+        Result[void, MixRecordError].err(RecordUnsignedRefused)
       strictPool.len == 0
       strictPool.peerIds().len == 0
       strictPool.get(unsignedInfo.peerId).isNone
@@ -647,7 +640,9 @@ suite "Signed mix records - key rotation":
   ): tuple[node: MixProtocol, signer: MixRecordSigner] =
     let info = MixNodeInfo.generateRandom(4300, rng())
     let node = MixProtocol.new(
-      info, createSwitch(info.multiAddr, Opt.some(info.libp2pPrivKey)), keyRing = keyRing
+      info,
+      createSwitch(info.multiAddr, Opt.some(info.libp2pPrivKey)),
+      keyRing = keyRing,
     )
     (node, MixRecordSigner.generate(info.libp2pPrivKey, rng()).expect("signer"))
 
@@ -666,13 +661,13 @@ suite "Signed mix records - key rotation":
     let (node, signer) = newNode()
     var published: seq[SignedMixRecord]
     node
-    .onSignedMixRecord(
-      signer,
-      proc(record: SignedMixRecord) {.gcsafe, raises: [].} =
-        {.cast(gcsafe).}:
-          published.add(record),
-    )
-    .expect("handler set")
+      .onSignedMixRecord(
+        signer,
+        proc(record: SignedMixRecord) {.gcsafe, raises: [].} =
+          {.cast(gcsafe).}:
+            published.add(record),
+      )
+      .expect("handler set")
     check published.len == 1
     let signed = node.localSignedMixRecord(signer, now = T0).expect("record")
     check:
@@ -688,8 +683,7 @@ suite "Signed mix records - key rotation":
     check:
       node.localSignedMixRecord(other).isErr
       node.localSignedMixRecord(nil).isErr
-      node
-      .onSignedMixRecord(
+      node.onSignedMixRecord(
         other,
         proc(record: SignedMixRecord) {.gcsafe, raises: [].} =
           discard,
@@ -708,13 +702,13 @@ suite "Signed mix records - key rotation":
     let (node, signer) = newNode(Opt.some(ring))
     var published: seq[SignedMixRecord]
     node
-    .onSignedMixRecord(
-      signer,
-      proc(record: SignedMixRecord) {.gcsafe, raises: [].} =
-        {.cast(gcsafe).}:
-          published.add(record),
-    )
-    .expect("handler set")
+      .onSignedMixRecord(
+        signer,
+        proc(record: SignedMixRecord) {.gcsafe, raises: [].} =
+          {.cast(gcsafe).}:
+            published.add(record),
+      )
+      .expect("handler set")
     check published.len == 0 # no key yet
 
     let start = Moment.now()

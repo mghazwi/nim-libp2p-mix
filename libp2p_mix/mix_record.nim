@@ -86,7 +86,8 @@ type
     RecordBadClassicalSignature = "secp256k1 signature does not verify"
     RecordBadPqSignature = "ML-DSA signature does not verify"
     RecordRollback = "a record with a higher sequence number was already accepted"
-    RecordSeqConflict = "a different record with this sequence number was already accepted"
+    RecordSeqConflict =
+      "a different record with this sequence number was already accepted"
     RecordSigKeyMismatch = "ML-DSA key differs from the one pinned for this peer"
     RecordNoHopAddress = "record has no usable hop address"
     RecordUnsignedRefused = "unsigned mix key refused"
@@ -222,7 +223,9 @@ proc sign*(
   ## whose PeerId must be derived from the secp256k1 key.
   if record.notAfter < record.notBefore:
     return err($RecordInvalidWindow)
-  if not record.peerId.match(PublicKey(scheme: Secp256k1, skkey: record.sigKey.classical)):
+  if not record.peerId.match(
+    PublicKey(scheme: Secp256k1, skkey: record.sigKey.classical)
+  ):
     return err($RecordPeerIdMismatch)
   let body = ?encodeBody(record)
   let signature = ?hybridSign(
@@ -267,14 +270,20 @@ proc verifySignature*(signed: SignedMixRecord): Result[void, MixRecordError] =
   if res.isErr:
     return
       case res.error
-      of HybridBadClassicalSignature: err(RecordBadClassicalSignature)
-      of HybridBadPqSignature: err(RecordBadPqSignature)
-      of HybridBadLabel: err(RecordMalformed)
+      of HybridBadClassicalSignature:
+        err(RecordBadClassicalSignature)
+      of HybridBadPqSignature:
+        err(RecordBadPqSignature)
+      of HybridBadLabel:
+        err(RecordMalformed)
   ok()
 
 proc unixNow*(): uint64 =
   let now = getTime().toUnix()
-  if now < 0: 0'u64 else: uint64(now)
+  if now < 0:
+    0'u64
+  else:
+    uint64(now)
 
 proc verify*(
     signed: SignedMixRecord,
@@ -292,7 +301,8 @@ func toMixPubInfo*(signed: SignedMixRecord): MixPubInfo =
   ## first address. Only meaningful after `verify`.
   MixPubInfo.init(
     signed.record.peerId,
-    (if signed.record.addrs.len > 0: signed.record.addrs[0] else: MultiAddress()),
+    (if signed.record.addrs.len > 0: signed.record.addrs[0]
+    else: MultiAddress()),
     signed.record.mixPubKey,
     signed.record.sigKey.classical,
   )

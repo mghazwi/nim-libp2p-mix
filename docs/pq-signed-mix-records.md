@@ -335,7 +335,7 @@ upgrade. The finding is that the address field is not the obstacle to a hashed
 `benchmarks/bench_records.nim`, release build, C backend (no AVX2), one core of
 a shared 4-core machine; medians of 1000 runs. A run while the machine was busy
 with other builds and a run while it was quiet agreed within 5 %; the quiet
-run is shown. Full output: `/home/user/work/results/signed-mix-records.json`.
+run is shown. Full output: `benchmarks/results/signed-mix-records.json`.
 
 | | Public key | Private key | Signature | Keygen | Sign | Verify |
 |---|---|---|---|---|---|---|

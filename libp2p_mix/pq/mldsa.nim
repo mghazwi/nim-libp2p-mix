@@ -52,7 +52,12 @@ proc mldsa65_signature_internal(
 ): cint {.importc, cdecl.}
 
 proc mldsa65_verify(
-  sig: ptr byte, m: ptr byte, mlen: csize_t, ctx: ptr byte, ctxlen: csize_t, pk: ptr byte
+  sig: ptr byte,
+  m: ptr byte,
+  mlen: csize_t,
+  ctx: ptr byte,
+  ctxlen: csize_t,
+  pk: ptr byte,
 ): cint {.importc, cdecl.}
 
 proc mldsa65_pk_from_sk(pk, sk: ptr byte): cint {.importc, cdecl.}
@@ -69,7 +74,12 @@ proc mldsa87_signature_internal(
 ): cint {.importc, cdecl.}
 
 proc mldsa87_verify(
-  sig: ptr byte, m: ptr byte, mlen: csize_t, ctx: ptr byte, ctxlen: csize_t, pk: ptr byte
+  sig: ptr byte,
+  m: ptr byte,
+  mlen: csize_t,
+  ctx: ptr byte,
+  ctxlen: csize_t,
+  pk: ptr byte,
 ): cint {.importc, cdecl.}
 
 proc mldsa87_pk_from_sk(pk, sk: ptr byte): cint {.importc, cdecl.}

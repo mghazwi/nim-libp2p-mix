@@ -123,14 +123,13 @@ proc new*(
   ## unsigned entry cannot replace the mix key of a peer whose signing key is
   ## pinned.
   let policy = if hopAddressPolicy.isNil(): defaultAddressPolicy else: hopAddressPolicy
-  let pool =
-    T(
-      peerStore: peerStore,
-      hopAddressPolicy: policy,
-      maxRecordAge: maxRecordAge,
-      requireSignedRecords: requireSignedRecords,
-      recordClockSkew: recordClockSkew,
-    )
+  let pool = T(
+    peerStore: peerStore,
+    hopAddressPolicy: policy,
+    maxRecordAge: maxRecordAge,
+    requireSignedRecords: requireSignedRecords,
+    recordClockSkew: recordClockSkew,
+  )
   if maxRecordAge.isSome:
     peerStore[MixPubKeyBook].addHandler(
       proc(peerId: PeerId) {.gcsafe, raises: [].} =
@@ -226,7 +225,8 @@ proc tryAdd*(pool: MixNodePool, info: MixPubInfo): Result[void, MixRecordError] 
   ## known to sign its records, nothing unsigned replaces its key.
   if pool.requireSignedRecords:
     return err(RecordUnsignedRefused)
-  if info.peerId in pool.sigKeyPins and not pool.hasSignedKey(info.peerId, info.mixPubKey):
+  if info.peerId in pool.sigKeyPins and
+      not pool.hasSignedKey(info.peerId, info.mixPubKey):
     return err(RecordUnsignedRefused)
   if not pool.hasSignedKey(info.peerId, info.mixPubKey):
     # The entry is no longer the signed one, so the signed record's expiry
@@ -334,9 +334,7 @@ proc pinSigKey*(pool: MixNodePool, peerId: PeerId, pin: SigKeyPin) {.raises: [].
   ## out-of-band exchange). This is what protects the first contact.
   pool.sigKeyPins[peerId] = pin
 
-proc pinSigKey*(
-    pool: MixNodePool, peerId: PeerId, key: PqSigPublicKey
-) {.raises: [].} =
+proc pinSigKey*(pool: MixNodePool, peerId: PeerId, key: PqSigPublicKey) {.raises: [].} =
   pool.pinSigKey(peerId, pinOf(key))
 
 proc unpinSigKey*(pool: MixNodePool, peerId: PeerId) {.raises: [].} =
@@ -387,7 +385,11 @@ proc getHop*(
   # When signed records are required, an explicit destination must name the
   # key of a signed record that is still valid.
   if pool.requireSignedRecords and
-      not (pool.isFresh(info.peerId, now) and pool.hasSignedKey(info.peerId, info.mixPubKey)):
+      not (
+        pool.isFresh(info.peerId, now) and pool.hasSignedKey(
+          info.peerId, info.mixPubKey
+        )
+      ):
     return Opt.none(MixHop)
   let addrBytes = pool.hopAddressBytes(info.peerId, info.multiAddr).valueOr:
     return Opt.none(MixHop)

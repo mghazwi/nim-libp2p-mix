@@ -48,8 +48,7 @@ type
     classical*: lpsecp.SkPublicKey
     pq*: PqSigPublicKey
 
-  HybridPrivateKey* = object
-    ## Wipe with `clear` when no longer needed.
+  HybridPrivateKey* = object ## Wipe with `clear` when no longer needed.
     classical*: lpsecp.SkPrivateKey
     pq*: PqSigPrivateKey
 
@@ -68,7 +67,11 @@ proc clear*(key: var HybridPrivateKey) =
   burnMem(key.pq)
 
 proc publicKey*(key: HybridPrivateKey): Result[HybridPublicKey, string] =
-  ok(HybridPublicKey(classical: key.classical.getPublicKey(), pq: ?pqSigPublicKey(key.pq)))
+  ok(
+    HybridPublicKey(
+      classical: key.classical.getPublicKey(), pq: ?pqSigPublicKey(key.pq)
+    )
+  )
 
 proc generate*(
     T: typedesc[HybridPrivateKey], classical: lpsecp.SkPrivateKey, rng: Rng
@@ -160,15 +163,16 @@ proc hybridVerify*(
   for i in 0 ..< PqSignatureSize:
     pqSig[i] = signature[ClassicalSignatureSize + i]
   let pqOk = pqVerify(
-    publicKey.pq, toVerify, HybridSigDomain.toOpenArrayByte(0, HybridSigDomain.high),
+    publicKey.pq,
+    toVerify,
+    HybridSigDomain.toOpenArrayByte(0, HybridSigDomain.high),
     pqSig,
   )
 
   # libsecp256k1 only accepts the low-S form, so the classical part has one
   # valid encoding per (r, s).
-  let classicalSig = secp256k1.SkSignature.fromRaw(
-    signature.toOpenArray(0, ClassicalSignatureSize - 1)
-  )
+  let classicalSig =
+    secp256k1.SkSignature.fromRaw(signature.toOpenArray(0, ClassicalSignatureSize - 1))
   let classicalOk =
     classicalSig.isOk and
     lpsecp.verify(lpsecp.SkSignature(classicalSig.get()), toVerify, publicKey.classical)

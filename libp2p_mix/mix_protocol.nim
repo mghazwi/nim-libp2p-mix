@@ -248,8 +248,7 @@ proc localSignedMixRecord*(
     now,
   )
 
-type SignedMixRecordHandler* =
-  proc(record: SignedMixRecord) {.gcsafe, raises: [].}
+type SignedMixRecordHandler* = proc(record: SignedMixRecord) {.gcsafe, raises: [].}
   ## Receives each new signed record of this node, to publish in place of the
   ## previous one. It runs inside the key ring's update, so it should return
   ## without blocking.
@@ -279,7 +278,9 @@ proc onSignedMixRecord*(
   if signer.peerId != mixProto.mixNodeInfo.peerId:
     return err("signer's secp256k1 key is not this node's identity key")
   if mixProto.keyRing.isSome():
-    mixProto.keyRing.get().setKeyHandler(mixProto.signedRecordKeyHandler(signer, publish))
+    mixProto.keyRing.get().setKeyHandler(
+      mixProto.signedRecordKeyHandler(signer, publish)
+    )
   else:
     publish(?mixProto.localSignedMixRecord(signer))
   ok()

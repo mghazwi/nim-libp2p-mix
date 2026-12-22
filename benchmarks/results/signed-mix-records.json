@@ -1,0 +1,217 @@
+{
+  "option": "signed-mix-records",
+  "notes": [
+    "Sizes in bytes; times are medians in microseconds over 'iterations' runs, release build, one core, C backend of mldsa-native (no AVX2/NEON), on a shared 4-core machine. This file is from a run while the machine was quiet; an earlier run under load from other builds agreed within 5%.",
+    "ML-DSA sign/verify times are for a message the size of a record body (signed_message_bytes); signing is hedged (fresh rnd each time), so its time varies with the rejection loop.",
+    "mldsa65/mldsa87/secp256k1 blocks are taken from the default (mldsa65) run; the mldsa87 run measured the same primitives within noise.",
+    "Record sizes assume one 39-byte secp256k1 PeerId, one 8-byte address (/ip4/../tcp/..) and the mix key scheme name of this branch (x25519-nike, 11 bytes); a different scheme name changes the size by the difference in name length.",
+    "bytes_per_node_per_day = record size x 24 (DefaultRotationInterval = 1 h): what one node publishes; a node that follows N mix nodes receives N times that.",
+    "Record validity window = 2 x rotationInterval + replacedRecordLifetime = 8100 s with the default timings."
+  ],
+  "iterations": 1000,
+  "mldsa65": {
+    "public_key_bytes": 1952,
+    "private_key_bytes": 4032,
+    "signature_bytes": 3309,
+    "keygen_us": 110.3,
+    "sign_us": 290.9,
+    "verify_us": 101.9
+  },
+  "mldsa87": {
+    "public_key_bytes": 2592,
+    "private_key_bytes": 4896,
+    "signature_bytes": 4627,
+    "keygen_us": 160.6,
+    "sign_us": 366.2,
+    "verify_us": 165.3
+  },
+  "secp256k1": {
+    "public_key_bytes": 33,
+    "signature_bytes": 64,
+    "sign_us": 20.4,
+    "verify_us": 24.0
+  },
+  "record_fixed_fields": {
+    "peer_id_bytes": 39,
+    "address_bytes": 8,
+    "validity_seconds": 8100,
+    "rotation_interval_seconds": 3600,
+    "records_per_node_per_day": 24
+  },
+  "hybrid_secp256k1_mldsa65_default": {
+    "sig_scheme": "secp256k1+ml-dsa-65",
+    "hybrid_public_key_bytes": 1985,
+    "hybrid_signature_bytes": 3373,
+    "hybrid_sign_us": 326.0,
+    "hybrid_verify_us": 138.4,
+    "signed_message_bytes": 2126,
+    "record_sign_us": 328.8,
+    "record_encode_us": 5.6,
+    "record_decode_and_verify_us": 157.3,
+    "record_bytes_without_mix_key": 5467,
+    "record_bytes_by_mix_key": {
+      "x25519_32": 5499,
+      "xwing_1216": 6683,
+      "mlkem1024_1568": 7035
+    },
+    "bytes_per_node_per_day_by_mix_key": {
+      "x25519_32": 131976,
+      "xwing_1216": 160392,
+      "mlkem1024_1568": 168840
+    }
+  },
+  "hybrid_secp256k1_mldsa87": {
+    "sig_scheme": "secp256k1+ml-dsa-87",
+    "hybrid_public_key_bytes": 2625,
+    "hybrid_signature_bytes": 4691,
+    "hybrid_sign_us": 405.9,
+    "hybrid_verify_us": 201.3,
+    "signed_message_bytes": 2766,
+    "record_sign_us": 425.8,
+    "record_encode_us": 6.8,
+    "record_decode_and_verify_us": 231.3,
+    "record_bytes_without_mix_key": 7425,
+    "record_bytes_by_mix_key": {
+      "x25519_32": 7457,
+      "xwing_1216": 8641,
+      "mlkem1024_1568": 8993
+    },
+    "bytes_per_node_per_day_by_mix_key": {
+      "x25519_32": 178968,
+      "xwing_1216": 207384,
+      "mlkem1024_1568": 215832
+    }
+  },
+  "raw_runs": {
+    "mixSig=mldsa65": {
+      "option": "signed-mix-records",
+      "sig_scheme": "secp256k1+ml-dsa-65",
+      "mix_key_scheme": "x25519-nike",
+      "iterations": 1000,
+      "signed_message_bytes": 2126,
+      "mldsa65": {
+        "public_key_bytes": 1952,
+        "private_key_bytes": 4032,
+        "signature_bytes": 3309,
+        "keygen_us": 110.3,
+        "sign_us": 290.9,
+        "verify_us": 101.9
+      },
+      "mldsa87": {
+        "public_key_bytes": 2592,
+        "private_key_bytes": 4896,
+        "signature_bytes": 4627,
+        "keygen_us": 160.6,
+        "sign_us": 366.2,
+        "verify_us": 165.3
+      },
+      "secp256k1": {
+        "public_key_bytes": 33,
+        "signature_bytes": 64,
+        "sign_us": 20.4,
+        "verify_us": 24.0
+      },
+      "hybrid": {
+        "public_key_bytes": 1985,
+        "signature_bytes": 3373,
+        "sign_us": 326.0,
+        "verify_us": 138.4
+      },
+      "record": {
+        "address_bytes": 8,
+        "address": "/ip4/203.0.113.7/tcp/4242",
+        "peer_id_bytes": 39,
+        "encoded_bytes_this_build": 5499,
+        "overhead_without_mix_key_bytes": 5467,
+        "sign_us": 328.8,
+        "encode_us": 5.6,
+        "decode_and_verify_us": 157.3,
+        "validity_seconds": 8100,
+        "rotation_interval_seconds": 3600,
+        "records_per_node_per_day": 24,
+        "by_mix_key": {
+          "x25519_32": {
+            "mix_key_bytes": 32,
+            "record_bytes": 5499,
+            "bytes_per_node_per_day": 131976
+          },
+          "xwing_1216": {
+            "mix_key_bytes": 1216,
+            "record_bytes": 6683,
+            "bytes_per_node_per_day": 160392
+          },
+          "mlkem1024_1568": {
+            "mix_key_bytes": 1568,
+            "record_bytes": 7035,
+            "bytes_per_node_per_day": 168840
+          }
+        }
+      }
+    },
+    "mixSig=mldsa87": {
+      "option": "signed-mix-records",
+      "sig_scheme": "secp256k1+ml-dsa-87",
+      "mix_key_scheme": "x25519-nike",
+      "iterations": 1000,
+      "signed_message_bytes": 2766,
+      "mldsa65": {
+        "public_key_bytes": 1952,
+        "private_key_bytes": 4032,
+        "signature_bytes": 3309,
+        "keygen_us": 110.4,
+        "sign_us": 275.2,
+        "verify_us": 102.5
+      },
+      "mldsa87": {
+        "public_key_bytes": 2592,
+        "private_key_bytes": 4896,
+        "signature_bytes": 4627,
+        "keygen_us": 160.1,
+        "sign_us": 355.9,
+        "verify_us": 162.5
+      },
+      "secp256k1": {
+        "public_key_bytes": 33,
+        "signature_bytes": 64,
+        "sign_us": 19.8,
+        "verify_us": 23.6
+      },
+      "hybrid": {
+        "public_key_bytes": 2625,
+        "signature_bytes": 4691,
+        "sign_us": 405.9,
+        "verify_us": 201.3
+      },
+      "record": {
+        "address_bytes": 8,
+        "address": "/ip4/203.0.113.7/tcp/4242",
+        "peer_id_bytes": 39,
+        "encoded_bytes_this_build": 7457,
+        "overhead_without_mix_key_bytes": 7425,
+        "sign_us": 425.8,
+        "encode_us": 6.8,
+        "decode_and_verify_us": 231.3,
+        "validity_seconds": 8100,
+        "rotation_interval_seconds": 3600,
+        "records_per_node_per_day": 24,
+        "by_mix_key": {
+          "x25519_32": {
+            "mix_key_bytes": 32,
+            "record_bytes": 7457,
+            "bytes_per_node_per_day": 178968
+          },
+          "xwing_1216": {
+            "mix_key_bytes": 1216,
+            "record_bytes": 8641,
+            "bytes_per_node_per_day": 207384
+          },
+          "mlkem1024_1568": {
+            "mix_key_bytes": 1568,
+            "record_bytes": 8993,
+            "bytes_per_node_per_day": 215832
+          }
+        }
+      }
+    }
+  }
+}
