@@ -118,7 +118,8 @@ suite "serialization_tests":
         msg = @[1'u8, 2, 3, 4, 5]
         surbs = (0 ..< count).mapIt(makeSurb(byte(0xAA + it)))
         serialized = serializeMessageWithSURBs(msg, surbs).expect("serialize error")
-        (extractedSurbs, extractedMsg) = extractSURBs(serialized).expect("extract error")
+        (extractedSurbs, extractedMsg) =
+          extractSURBs(serialized).expect("extract error")
 
       check:
         serialized.len == SurbLenSize + count * SurbSize + msg.len

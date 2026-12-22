@@ -8,8 +8,7 @@ import chronos, results
 import libp2p/[switch, peerstore, multiaddress]
 import libp2p_mix
 import
-  libp2p_mix/
-    [mix_protocol, mix_node, mix_keys, delay, multiaddr, serialization, outfox]
+  libp2p_mix/[mix_protocol, mix_node, mix_keys, delay, multiaddr, serialization, outfox]
 import ../tools/[lifecycle, unittest, crypto]
 import ../utils
 

@@ -176,8 +176,9 @@ suite "mix_message_tests":
     test "a send larger than the capacity fails before any peer selection":
       # The pool is empty, so a peer selection would fail with its own error.
       let info = MixNodeInfo.generateRandom(0, rng())
-      let mix =
-        MixProtocol.new(info, createSwitch(info.multiAddr, Opt.some(info.libp2pPrivKey)))
+      let mix = MixProtocol.new(
+        info, createSwitch(info.multiAddr, Opt.some(info.libp2pPrivKey))
+      )
       waitFor mix.start()
       defer:
         waitFor mix.stop()
@@ -201,8 +202,9 @@ suite "mix_message_tests":
       # The pool is empty, so a send that passes the size check fails at the peer
       # selection with LOW_MIX_POOL.
       let info = MixNodeInfo.generateRandom(0, rng())
-      let mix =
-        MixProtocol.new(info, createSwitch(info.multiAddr, Opt.some(info.libp2pPrivKey)))
+      let mix = MixProtocol.new(
+        info, createSwitch(info.multiAddr, Opt.some(info.libp2pPrivKey))
+      )
       waitFor mix.start()
       defer:
         waitFor mix.stop()
@@ -223,7 +225,6 @@ suite "mix_message_tests":
         sent.error.startsWith("Not enough mix nodes for a send")
         entryErrors("INVALID_SIZE") == invalidBefore
         entryErrors("LOW_MIX_POOL") == lowPoolBefore + 1
-
   else:
     test "a send with a SURB fails with a clear error when none fits":
       # Forward-only build: an Outfox SURB is larger than a message.

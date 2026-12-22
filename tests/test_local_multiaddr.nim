@@ -58,8 +58,9 @@ proc selfMultiAddrFromPath(
   for hopIdx in 0 ..< PathLength - 1:
     let hopInfo = infoFor(infos, currentPeerId)
     let processed = processOutfoxPacket(
-      packet, hopInfo.mixPrivKey, hopInfo.mixPubKey, tm
-    ).expect("process intermediate hop")
+        packet, hopInfo.mixPrivKey, hopInfo.mixPubKey, tm
+      )
+      .expect("process intermediate hop")
     doAssert processed.status == Intermediate, "expected Intermediate hop"
     let (nextPeerId, nextMa) =
       bytesToMultiAddr(processed.nextHop.get()).expect("decode next hop")

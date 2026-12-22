@@ -227,7 +227,11 @@ proc deserialize*(T: typedesc[OutfoxPacket], data: openArray[byte]): Result[T, s
       "Outfox packet size must be " & $PayloadSize & " plus 1 to " & $PathLength &
         " layers of " & $LayerSize & " bytes"
     )
-  ok(OutfoxPacket(Hdr: Header(bytes: data[0 ..< headerLen]), Payload: data[headerLen ..^ 1]))
+  ok(
+    OutfoxPacket(
+      Hdr: Header(bytes: data[0 ..< headerLen]), Payload: data[headerLen ..^ 1]
+    )
+  )
 
 proc toWire*(serialized: sink seq[byte], rng: Rng): Result[seq[byte], string] =
   ## Encode a serialized packet for the wire. Without `-d:mixOutfoxPadWire`
@@ -297,8 +301,8 @@ proc surbCapacityError*(count: int): string =
       " bytes and a message is " & $MessageSize &
       " bytes (rebuild with a larger -d:mixMessageSize)"
   else:
-    "too many SURBs: " & $count & " requested, at most " & $MaxSurbsPerMessage &
-      " of " & $SurbSize & " bytes fit in a " & $MessageSize & "-byte message"
+    "too many SURBs: " & $count & " requested, at most " & $MaxSurbsPerMessage & " of " &
+      $SurbSize & " bytes fit in a " & $MessageSize & "-byte message"
 
 proc serializeMessageWithSURBs*(
     msg: seq[byte], surbs: seq[SURB]

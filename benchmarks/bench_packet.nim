@@ -50,13 +50,15 @@ proc perHop(size: proc(layers: int): int {.noSideEffect.}): string =
 
 let FormatNotes: seq[string] = block:
   var notes = @[
-    "sizes.header and sizes.packet are at the FIRST hop; the packet loses " &
-      $LayerSize & " bytes (one layer) at each hop",
+    "sizes.header and sizes.packet are at the FIRST hop; the packet loses " & $LayerSize &
+      " bytes (one layer) at each hop",
     "header bytes at hop 1/2/3: " & perHop(headerSize),
-    "packet bytes at hop 1/2/3: " & perHop(packetSize) &
-      (if PadWire: " before padding; on the wire every hop carries " & $WirePacketSize &
+    "packet bytes at hop 1/2/3: " & perHop(packetSize) & (
+      if PadWire:
+      " before padding; on the wire every hop carries " & $WirePacketSize &
         " (-d:mixOutfoxPadWire)"
-      else: ""),
+      else: ""
+    ),
     "layer = KEM ciphertext " & $CiphertextSize & " + routing info " & $RoutingInfoSize &
       " + tag " & $GammaSize,
     "mixMessageSize=" & $MessageSize &
@@ -76,8 +78,8 @@ let FormatNotes: seq[string] = block:
   else:
     notes.add(
       "treated as forward-only: one SURB (" & $SurbSize & " B) fits a " & $MessageSize &
-        "-byte message but leaves only " & $ReplyDataWithOneSurb &
-        " bytes of data (< " & $MinUsefulReplyData &
+        "-byte message but leaves only " & $ReplyDataWithOneSurb & " bytes of data (< " &
+        $MinUsefulReplyData &
         "), so surb timings are null; surbs_per_message is the arithmetic count"
     )
   notes
@@ -106,8 +108,9 @@ proc benchKeygen(rng: Rng) =
 proc benchWrap(path: Path, message: seq[byte], rng: Rng): seq[byte] =
   ## Build one forward packet; returns its wire bytes.
   let packet = wrapInOutfoxPacket(
-    message, path.publicKeys, path.delays, path.hops, path.dest, rng
-  ).expect("wrap")
+      message, path.publicKeys, path.delays, path.hops, path.dest, rng
+    )
+    .expect("wrap")
   toWire(packet.serialize(), rng).expect("wire")
 
 proc benchProcess(
@@ -117,9 +120,8 @@ proc benchProcess(
   ## check. Returns the wire bytes for the next hop, or the delivered message
   ## at the last hop.
   let packet = OutfoxPacket.fromWire(wire).expect("deserialize")
-  var res = processOutfoxPacket(
-    packet, path.privateKeys[hop], path.publicKeys[hop], tm
-  ).expect("process")
+  var res = processOutfoxPacket(packet, path.privateKeys[hop], path.publicKeys[hop], tm)
+    .expect("process")
   case res.status
   of Intermediate:
     toWire(move(res.serializedPacket), adapterRng).expect("wire")

@@ -110,7 +110,9 @@ proc isZeros(data: openArray[byte], startIdx: int, endIdx: int): bool =
     acc = acc or data[i]
   acc == 0
 
-proc payloadEncrypt(key: openArray[byte], payload: var seq[byte]): Result[void, string] =
+proc payloadEncrypt(
+    key: openArray[byte], payload: var seq[byte]
+): Result[void, string] =
   var lion = Lioness.init(MixLionessScheme, key).valueOr:
     return err("LIONESS init error: " & $error)
   defer:
@@ -119,7 +121,9 @@ proc payloadEncrypt(key: openArray[byte], payload: var seq[byte]): Result[void, 
     return err("LIONESS encrypt error: " & $error)
   ok()
 
-proc payloadDecrypt(key: openArray[byte], payload: var seq[byte]): Result[void, string] =
+proc payloadDecrypt(
+    key: openArray[byte], payload: var seq[byte]
+): Result[void, string] =
   var lion = Lioness.init(MixLionessScheme, key).valueOr:
     return err("LIONESS init error: " & $error)
   defer:
@@ -343,9 +347,8 @@ type HeaderParts = object
 proc splitHeader(header: Header): Result[HeaderParts, string] =
   if header.layers == 0:
     return err("Invalid header length")
-  var parts = HeaderParts(
-    betaStart: CiphertextSize, betaEnd: header.bytes.len - GammaSize
-  )
+  var parts =
+    HeaderParts(betaStart: CiphertextSize, betaEnd: header.bytes.len - GammaSize)
   copyMem(addr parts.ciphertext[0], unsafeAddr header.bytes[0], CiphertextSize)
   ok(parts)
 

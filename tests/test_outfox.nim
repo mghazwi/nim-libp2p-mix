@@ -6,8 +6,7 @@
 import random, results
 import chronos
 import libp2p/crypto/crypto
-import
-  libp2p_mix/[key_rotation, mix_keys, serialization, outfox, tag_manager, delay]
+import libp2p_mix/[key_rotation, mix_keys, serialization, outfox, tag_manager, delay]
 import libp2p_mix/pq/kem
 import ./tools/[unittest, crypto]
 
@@ -79,8 +78,9 @@ suite "Outfox Tests":
       # The packet loses one layer at each hop.
       check packetBytes.len == packetSize(PathLength - i)
       let processed = processOutfoxPacket(
-        reparse(packetBytes), privateKeys[i], publicKeys[i], tm
-      ).expect("Outfox processing error")
+          reparse(packetBytes), privateKeys[i], publicKeys[i], tm
+        )
+        .expect("Outfox processing error")
       if i < PathLength - 1:
         check:
           processed.status == Intermediate
@@ -137,9 +137,8 @@ suite "Outfox Tests":
 
   test "outfox exit rejects tampered payload":
     let (message, privateKeys, publicKeys, delay, hops, dest) = createDummyData()
-    var packet = wrapInOutfoxPacket(message, publicKeys, delay, hops, dest, rng()).expect(
-        "outfox wrap error"
-      )
+    var packet = wrapInOutfoxPacket(message, publicKeys, delay, hops, dest, rng())
+      .expect("outfox wrap error")
     # Any change to the payload garbles the whole LIONESS block, including the
     # zero prefix, whichever hop it is made before.
     packet.Payload[^1] = packet.Payload[^1] xor 0x01
@@ -173,46 +172,43 @@ suite "Outfox Tests":
 
   test "a layer built for another key gives InvalidMAC and stores no tag":
     let (message, privateKeys, publicKeys, delay, hops, dest) = createDummyData()
-    let packet =
-      wrapInOutfoxPacket(message, publicKeys, delay, hops, dest, rng()).get()
+    let packet = wrapInOutfoxPacket(message, publicKeys, delay, hops, dest, rng()).get()
     # Decapsulating with the wrong key does not fail for ML-KEM (implicit
     # rejection); the header tag is what rejects the packet.
-    let processed =
-      processOutfoxPacket(packet, privateKeys[1], publicKeys[1], tm).expect("processing")
+    let processed = processOutfoxPacket(packet, privateKeys[1], publicKeys[1], tm)
+      .expect("processing")
     check:
       processed.status == InvalidMAC
       tm.len == 0
 
   test "the KDF context binds the hop's public key":
     let (message, privateKeys, publicKeys, delay, hops, dest) = createDummyData()
-    let packet =
-      wrapInOutfoxPacket(message, publicKeys, delay, hops, dest, rng()).get()
+    let packet = wrapInOutfoxPacket(message, publicKeys, delay, hops, dest, rng()).get()
     # Right private key (so the right shared secret), wrong public key.
-    let processed =
-      processOutfoxPacket(packet, privateKeys[0], publicKeys[1], tm).expect("processing")
+    let processed = processOutfoxPacket(packet, privateKeys[0], publicKeys[1], tm)
+      .expect("processing")
     check:
       processed.status == InvalidMAC
       tm.len == 0
 
   test "invalid MAC with replay precheck does not add tag":
     let (message, privateKeys, publicKeys, delay, hops, dest) = createDummyData()
-    var packet =
-      wrapInOutfoxPacket(message, publicKeys, delay, hops, dest, rng()).get()
+    var packet = wrapInOutfoxPacket(message, publicKeys, delay, hops, dest, rng()).get()
     packet.Hdr.bytes[^1] = packet.Hdr.bytes[^1] xor 0x01
 
     let replay = checkReplay(packet, privateKeys[0], tm).expect("checkReplay")
     check not replay.isReplay
     let processed = processOutfoxPacket(
-      packet, privateKeys[0], publicKeys[0], tm, Opt.some(replay.sharedSecret)
-    ).expect("processing")
+        packet, privateKeys[0], publicKeys[0], tm, Opt.some(replay.sharedSecret)
+      )
+      .expect("processing")
     check:
       processed.status == InvalidMAC
       tm.len == 0
 
   test "a tampered KEM ciphertext invalidates the header":
     let (message, privateKeys, publicKeys, delay, hops, dest) = createDummyData()
-    let packet =
-      wrapInOutfoxPacket(message, publicKeys, delay, hops, dest, rng()).get()
+    let packet = wrapInOutfoxPacket(message, publicKeys, delay, hops, dest, rng()).get()
     # First and last byte: for the hybrid schemes these are in the ML-KEM part
     # and in the X25519 part of the ciphertext.
     # 0x80 on the last byte is the X25519 high bit, which the curve operation
@@ -232,8 +228,7 @@ suite "Outfox Tests":
 
   test "tampering anywhere in beta or gamma invalidates the header":
     let (message, privateKeys, publicKeys, delay, hops, dest) = createDummyData()
-    let packet =
-      wrapInOutfoxPacket(message, publicKeys, delay, hops, dest, rng()).get()
+    let packet = wrapInOutfoxPacket(message, publicKeys, delay, hops, dest, rng()).get()
     let positions = [
       CiphertextSize, # routing type
       CiphertextSize + 1, # next hop address
@@ -253,8 +248,7 @@ suite "Outfox Tests":
 
   test "a header with a layer cut off or added is rejected":
     let (message, privateKeys, publicKeys, delay, hops, dest) = createDummyData()
-    let packet =
-      wrapInOutfoxPacket(message, publicKeys, delay, hops, dest, rng()).get()
+    let packet = wrapInOutfoxPacket(message, publicKeys, delay, hops, dest, rng()).get()
 
     # Cutting whole layers keeps the length valid; the tag covers all of beta.
     var cut = packet
@@ -277,8 +271,7 @@ suite "Outfox Tests":
 
   test "outfox process duplicate tag":
     let (message, privateKeys, publicKeys, delay, hops, dest) = createDummyData()
-    let packet =
-      wrapInOutfoxPacket(message, publicKeys, delay, hops, dest, rng()).get()
+    let packet = wrapInOutfoxPacket(message, publicKeys, delay, hops, dest, rng()).get()
 
     check:
       processOutfoxPacket(packet, privateKeys[0], publicKeys[0], tm).get().status ==
@@ -303,8 +296,7 @@ suite "Outfox Tests":
 
   test "checkReplay does not add tags before processing":
     let (message, privateKeys, publicKeys, delay, hops, dest) = createDummyData()
-    let packet =
-      wrapInOutfoxPacket(message, publicKeys, delay, hops, dest, rng()).get()
+    let packet = wrapInOutfoxPacket(message, publicKeys, delay, hops, dest, rng()).get()
 
     let first = checkReplay(packet, privateKeys[0], tm).expect("checkReplay")
     check:
@@ -318,22 +310,22 @@ suite "Outfox Tests":
     check processOutfoxPacket(
       packet, privateKeys[0], publicKeys[0], tm, Opt.some(first.sharedSecret)
     )
-    .get().status == Intermediate
+      .get().status == Intermediate
     check:
       tm.len == 1
       checkReplay(packet, privateKeys[0], tm).expect("checkReplay").isReplay
 
   test "processOutfoxPacket with reused sharedSecret":
     let (message, privateKeys, publicKeys, delay, hops, dest) = createDummyData()
-    let packet =
-      wrapInOutfoxPacket(message, publicKeys, delay, hops, dest, rng()).get()
+    let packet = wrapInOutfoxPacket(message, publicKeys, delay, hops, dest, rng()).get()
     let replay = checkReplay(packet, privateKeys[0], tm).expect("checkReplay")
 
     var other = TagManager.new(autoStart = false)
     let
       reused = processOutfoxPacket(
-        packet, privateKeys[0], publicKeys[0], tm, Opt.some(replay.sharedSecret)
-      ).expect("processing")
+          packet, privateKeys[0], publicKeys[0], tm, Opt.some(replay.sharedSecret)
+        )
+        .expect("processing")
       fresh = processOutfoxPacket(packet, privateKeys[0], publicKeys[0], other).expect(
           "processing"
         )
@@ -386,8 +378,9 @@ suite "Outfox Tests":
     for i in 0 ..< PathLength:
       check packetBytes.len == packetSize(PathLength - i)
       let processed = processOutfoxPacket(
-        reparse(packetBytes), privateKeys[i], publicKeys[i], tm
-      ).expect("Outfox processing error")
+          reparse(packetBytes), privateKeys[i], publicKeys[i], tm
+        )
+        .expect("Outfox processing error")
       if i < PathLength - 1:
         check:
           processed.status == Intermediate
@@ -432,8 +425,9 @@ suite "Outfox Tests":
 
       for i in 0 ..< PathLength:
         let processed = processOutfoxPacket(
-          reparse(packetBytes), privateKeys[i], publicKeys[i], tm
-        ).expect("Outfox processing error")
+            reparse(packetBytes), privateKeys[i], publicKeys[i], tm
+          )
+          .expect("Outfox processing error")
         if i < PathLength - 1:
           check:
             processed.status == Intermediate
@@ -460,7 +454,8 @@ suite "Outfox Tests":
     var packet = useSURB(surb, message)
     for i in 0 ..< PathLength - 1:
       packet = reparse(
-        processOutfoxPacket(packet, privateKeys[i], publicKeys[i], tm).get().serializedPacket
+        processOutfoxPacket(packet, privateKeys[i], publicKeys[i], tm)
+          .get().serializedPacket
       )
     let last = processOutfoxPacket(packet, privateKeys[^1], publicKeys[^1], tm).get()
     check:
@@ -469,7 +464,7 @@ suite "Outfox Tests":
         created.credential,
         RawSurbReply(identifier: last.id, encryptedPayload: last.delta_prime),
       )
-      .get() == message
+        .get() == message
 
   test "surb reply rejects tampered payload":
     let (message, privateKeys, publicKeys, delay, hops, _) = createDummyData()
@@ -478,7 +473,8 @@ suite "Outfox Tests":
       )
     var packet = useSURB(created.surb, message)
     for i in 0 ..< PathLength - 1:
-      let processed = processOutfoxPacket(packet, privateKeys[i], publicKeys[i], tm).get()
+      let processed =
+        processOutfoxPacket(packet, privateKeys[i], publicKeys[i], tm).get()
       packet = reparse(processed.serializedPacket)
       if i == 0:
         packet.Payload[10] = packet.Payload[10] xor 0x01 # modified in transit
@@ -506,7 +502,8 @@ suite "Outfox Tests":
     var packet = useSURB(surb, message)
     for i in 0 ..< PathLength - 1:
       packet = reparse(
-        processOutfoxPacket(packet, privateKeys[i], publicKeys[i], tm).get().serializedPacket
+        processOutfoxPacket(packet, privateKeys[i], publicKeys[i], tm)
+          .get().serializedPacket
       )
     let last = processOutfoxPacket(packet, privateKeys[^1], publicKeys[^1], tm).get()
     check recoverOutfoxReply(
@@ -554,16 +551,14 @@ suite "Outfox Tests":
     # leaves the payload untouched, so the exit check cannot be skipped by
     # changing the type in transit.
     let (message, privateKeys, publicKeys, delay, hops, dest) = createDummyData(1)
-    var packet =
-      wrapInOutfoxPacket(message, publicKeys, delay, hops, dest, rng()).get()
+    var packet = wrapInOutfoxPacket(message, publicKeys, delay, hops, dest, rng()).get()
     packet.Hdr.bytes[CiphertextSize] = packet.Hdr.bytes[CiphertextSize] xor 0x01
     check processOutfoxPacket(packet, privateKeys[0], publicKeys[0], tm).get().status ==
       InvalidMAC
 
   test "wire encoding round trip":
     let (message, privateKeys, publicKeys, delay, hops, dest) = createDummyData()
-    let packet =
-      wrapInOutfoxPacket(message, publicKeys, delay, hops, dest, rng()).get()
+    let packet = wrapInOutfoxPacket(message, publicKeys, delay, hops, dest, rng()).get()
     var serialized = packet.serialize()
     for i in 0 ..< PathLength:
       let wire = toWire(serialized, rng()).expect("toWire")
@@ -721,7 +716,7 @@ suite "Outfox Key Rotation":
         created.credential,
         RawSurbReply(identifier: processed.id, encryptedPayload: processed.delta_prime),
       )
-      .get() == message
+        .get() == message
 
   test "a match applied to another packet stores no tag":
     let candidates = ring.candidates(rotated())

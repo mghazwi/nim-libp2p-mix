@@ -130,8 +130,8 @@ suite "SURB Store":
     message[0] = 42
     var tags = TagManager.new(autoStart = false)
     let packet = processOutfoxPacket(
-      useSURB(created.surb, message), privateKey, publicKey, tags
-    )
+        useSURB(created.surb, message), privateKey, publicKey, tags
+      )
       .expect("process reply")
     require packet.status == Reply
     let reply = RawSurbReply(identifier: id, encryptedPayload: packet.delta_prime)
